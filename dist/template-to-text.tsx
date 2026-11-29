@@ -1476,6 +1476,9 @@ function buildZipBase64(entries: ZipEntry[]): string {
   full.set(endBytes, pos);
   return base64FromBytes(full);
 }
+function singleFileDataUrl(content: string): string {
+  return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
+}
 function formatTimestamp(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
   return (
@@ -4543,19 +4546,10 @@ function Extension() {
   }, [globalVars]);
   const displayedProducts = useMemo<ProductData[]>(() => {
     const term = appliedSearch.trim();
-    if (term === '') {
+    if (term === '' || products.length > 0) {
       return products;
     }
-    const loadedList = Object.values(allLoadedProducts);
-    const result: ProductData[] = [...products];
-    const seen = new Set(result.map((p) => p.id));
-    for (const p of loadedList) {
-      if (!seen.has(p.id) && productMatchesQuery(p, term)) {
-        seen.add(p.id);
-        result.push(p);
-      }
-    }
-    return result;
+    return Object.values(allLoadedProducts).filter((p) => productMatchesQuery(p, term));
   }, [products, allLoadedProducts, appliedSearch]);
   const readTemplatesFromShop = async (): Promise<{
     list: TemplateData[];
@@ -5185,7 +5179,7 @@ function Extension() {
     });
   };
   const bulkTargets = (mode: BulkSelectMode): ProductData[] =>
-    mode === 'shown' ? products : products.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
+    mode === 'shown' ? displayedProducts : displayedProducts.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
   const inStockDisplayedCount = bulkTargets('in-stock').length;
   const bulkActive = (mode: BulkSelectMode): boolean => {
     const targets = bulkTargets(mode);
@@ -6042,10 +6036,8 @@ function Extension() {
         }
         if (plan.zipName == null) {
           const single = files[0];
-          const ext = sanitizeExtension(tpl.extension).toLowerCase();
-          const mediaType = ext === 'html' || ext === 'htm' || ext === 'xml' ? 'application/octet-stream' : mediaTypeForExtension(ext);
           setDownload({
-            href: `data:${mediaType};charset=utf-8,${encodeURIComponent(single.content)}`,
+            href: singleFileDataUrl(single.content),
             name: single.name,
             isZip: false,
           });

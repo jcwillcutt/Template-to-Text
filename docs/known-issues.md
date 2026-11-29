@@ -189,3 +189,8 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   last folder puts it back; Main page can't be unticked while the template is in no folder.
 
 * **Download Settings now persist:** the packaging choice is saved to the extension's storage (`download_mode`) when changed and read on start.
+
+* **Single-file downloads and page-only bulk select:** a single file is now offered as a base64 `application/octet-stream` data link (the same kind
+  as the zip link, which downloaded; the percent-encoded text link was ignored by the browser). The product rows are exactly the page Shopify
+  returned, so Select All / Select All In Stock act on the visible rows only; already-loaded products that match the search locally are shown
+  only when Shopify returns nothing for it (text that lives only in metafield values).

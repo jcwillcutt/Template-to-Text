@@ -330,21 +330,15 @@ function Extension() {
   //  - Non-empty term: UNION of the server page results and any loaded product whose metafield
   //    (or other searchable field) values contain the term (case-insensitive), de-duplicated by id
   //    with server results first.
+  // The rows shown are exactly the current page Shopify returned, so paging, Select All and Select All In Stock all
+  // act on the same list. Only when Shopify returns nothing for a search (text that lives only in metafield values,
+  // which Shopify's search cannot see) are the already-loaded products that match it shown instead.
   const displayedProducts = useMemo<ProductData[]>(() => {
     const term = appliedSearch.trim();
-    if (term === '') {
+    if (term === '' || products.length > 0) {
       return products;
     }
-    const loadedList = Object.values(allLoadedProducts);
-    const result: ProductData[] = [...products];
-    const seen = new Set(result.map((p) => p.id));
-    for (const p of loadedList) {
-      if (!seen.has(p.id) && productMatchesQuery(p, term)) {
-        seen.add(p.id);
-        result.push(p);
-      }
-    }
-    return result;
+    return Object.values(allLoadedProducts).filter((p) => productMatchesQuery(p, term));
   }, [products, allLoadedProducts, appliedSearch]);
 
   // --------------------------------------------------------------------------------------------
@@ -1134,12 +1128,10 @@ function Extension() {
     });
   };
 
-  // The products each bulk-select button targets: the CURRENT SERVER PAGE only (`products`), never
-  // products that only show up in the table via the client-side metafield search union (see
-  // displayedProducts above) -- so a button can never silently select something the merchant hasn't
-  // scrolled to.
+  // The products each bulk-select button targets: exactly the rows on the page being viewed (displayedProducts), never
+  // products from another page, so the merchant pages over and selects more there.
   const bulkTargets = (mode: BulkSelectMode): ProductData[] =>
-    mode === 'shown' ? products : products.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
+    mode === 'shown' ? displayedProducts : displayedProducts.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
 
   const inStockDisplayedCount = bulkTargets('in-stock').length;
 
@@ -2203,12 +2195,8 @@ function Extension() {
         }
         if (plan.zipName == null) {
           const single = files[0];
-          const ext = sanitizeExtension(tpl.extension).toLowerCase();
-          // HTML/XML data links are rendered or blocked by the browser instead of saved; a generic
-          // binary type forces a real download (the file name keeps its extension).
-          const mediaType = ext === 'html' || ext === 'htm' || ext === 'xml' ? 'application/octet-stream' : mediaTypeForExtension(ext);
           setDownload({
-            href: `data:${mediaType};charset=utf-8,${encodeURIComponent(single.content)}`,
+            href: singleFileDataUrl(single.content),
             name: single.name,
             isZip: false,
           });

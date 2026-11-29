@@ -299,3 +299,17 @@ describe('Download Settings persistence', () => {
     expect(src).toContain('chooseDownloadMode(value)');
   });
 });
+
+describe('single-file download and page-only bulk select', () => {
+  it('a single file is offered through the base64 data link', () => {
+    expect(src).toContain('href: singleFileDataUrl(single.content),');
+    expect(src).not.toContain('encodeURIComponent(single.content)');
+  });
+  it('the rows shown are the server page, and Select All / Select All In Stock act on exactly those rows', () => {
+    const shown = between('const displayedProducts = useMemo', '[products, allLoadedProducts, appliedSearch]');
+    expect(shown).toContain('products.length > 0');
+    expect(shown).not.toContain('result.push');
+    const bulk = between('const bulkTargets', 'const inStockDisplayedCount');
+    expect(bulk).toContain("mode === 'shown' ? displayedProducts : displayedProducts.filter(");
+  });
+});

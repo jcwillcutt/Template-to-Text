@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildZipBase64, mediaTypeForExtension, crc32, utf8Bytes, base64FromBytes } from '../../src/engine/zip';
+import { buildZipBase64, mediaTypeForExtension, crc32, utf8Bytes, base64FromBytes, singleFileDataUrl } from '../../src/engine/zip';
 import { loadLegacyEngine } from '../helpers/legacy-oracle';
 
 // A tiny independent ZIP reader (STORE entries only) so the test doesn't just compare against our own writer.
@@ -73,5 +73,14 @@ describe('helpers', () => {
     expect(mediaTypeForExtension('htm')).toBe('text/html');
     expect(mediaTypeForExtension('xml')).toBe('application/xml');
     expect(mediaTypeForExtension('weird')).toBe('text/plain');
+  });
+});
+
+describe('singleFileDataUrl', () => {
+  it('is a base64 octet-stream link (like the zip link) whose body decodes back to the exact text', () => {
+    const text = 'Line 1\nTab\there — “quotes” ✓ 日本語';
+    const url = singleFileDataUrl(text);
+    expect(url.startsWith('data:application/octet-stream;base64,')).toBe(true);
+    expect(Buffer.from(url.split(',')[1], 'base64').toString('utf8')).toBe(text);
   });
 });
