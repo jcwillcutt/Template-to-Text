@@ -313,3 +313,13 @@ describe('single-file download and page-only bulk select', () => {
     expect(bulk).toContain("mode === 'shown' ? displayedProducts : displayedProducts.filter(");
   });
 });
+
+describe('single file download wrapped in a zip by default', () => {
+  it('builds a zip link for a single file unless the setting says otherwise, and the setting persists', () => {
+    expect(src).toContain('href: `data:application/zip;base64,${buildZipBase64([single])}`,');
+    expect(src).toContain('name: zipNameForFile(single.name),');
+    expect(src).toContain('parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY))');
+    expect(src).toContain('shopify.storage.set(SINGLE_FILE_ZIP_KEY, asZip)');
+    expect(src).toContain('Wrap it in a .zip (always downloads)');
+  });
+});

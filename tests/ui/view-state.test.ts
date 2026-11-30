@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildViewState, parseViewState, parseDownloadMode } from '../../src/ui/view-state';
+import { buildViewState, parseViewState, parseDownloadMode, parseSingleFileAsZip } from '../../src/ui/view-state';
 import { formatSelectedSummary } from '../../src/format/helpers';
 
 describe('view state', () => {
@@ -43,5 +43,14 @@ describe('download mode setting', () => {
     expect(parseDownloadMode('grouped')).toBe('grouped');
     expect(parseDownloadMode(undefined)).toBe('grouped');
     expect(parseDownloadMode(42)).toBe('grouped');
+  });
+});
+
+describe('single file zip setting', () => {
+  it('wraps by default and only unwraps when explicitly saved as false', () => {
+    expect(parseSingleFileAsZip(undefined)).toBe(true);
+    expect(parseSingleFileAsZip(true)).toBe(true);
+    expect(parseSingleFileAsZip(false)).toBe(false);
+    expect(parseSingleFileAsZip('no')).toBe(true);
   });
 });

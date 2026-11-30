@@ -190,6 +190,12 @@ export function singleFileDataUrl(content: string): string {
   return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
 }
 
+// `report.csv` -> `report.zip`: the name of the zip a single file is wrapped in.
+export function zipNameForFile(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  return `${dot > 0 ? fileName.slice(0, dot) : fileName}.zip`;
+}
+
 export function formatTimestamp(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
   return (

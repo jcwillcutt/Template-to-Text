@@ -21,6 +21,14 @@ export const VIEW_STATE_KEY = 'view_state';
 // survives independently of the page state.
 export const DOWNLOAD_MODE_KEY = 'download_mode';
 
+// Settings > Download Settings: whether a download that is a single file is wrapped in a zip. Browsers have been
+// ignoring a plain single-file download from the admin (a zip works), so wrapping is the default.
+export const SINGLE_FILE_ZIP_KEY = 'single_file_zip';
+
+export function parseSingleFileAsZip(raw: unknown): boolean {
+  return raw !== false;
+}
+
 export function parseDownloadMode(raw: unknown): 'grouped' | 'alternate' {
   return raw === 'alternate' ? 'alternate' : 'grouped';
 }

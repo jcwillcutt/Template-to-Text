@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildZipBase64, mediaTypeForExtension, crc32, utf8Bytes, base64FromBytes, singleFileDataUrl } from '../../src/engine/zip';
+import { buildZipBase64, mediaTypeForExtension, crc32, utf8Bytes, base64FromBytes, singleFileDataUrl, zipNameForFile } from '../../src/engine/zip';
 import { loadLegacyEngine } from '../helpers/legacy-oracle';
 
 // A tiny independent ZIP reader (STORE entries only) so the test doesn't just compare against our own writer.
@@ -82,5 +82,14 @@ describe('singleFileDataUrl', () => {
     const url = singleFileDataUrl(text);
     expect(url.startsWith('data:application/octet-stream;base64,')).toBe(true);
     expect(Buffer.from(url.split(',')[1], 'base64').toString('utf8')).toBe(text);
+  });
+});
+
+describe('zipNameForFile', () => {
+  it('swaps the extension for .zip', () => {
+    expect(zipNameForFile('10-19-2026_looped_tags.html')).toBe('10-19-2026_looped_tags.zip');
+    expect(zipNameForFile('a.b.csv')).toBe('a.b.zip');
+    expect(zipNameForFile('noext')).toBe('noext.zip');
+    expect(zipNameForFile('.hidden')).toBe('.hidden.zip');
   });
 });

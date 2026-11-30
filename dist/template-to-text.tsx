@@ -1479,6 +1479,10 @@ function buildZipBase64(entries: ZipEntry[]): string {
 function singleFileDataUrl(content: string): string {
   return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
 }
+function zipNameForFile(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  return `${dot > 0 ? fileName.slice(0, dot) : fileName}.zip`;
+}
 function formatTimestamp(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
   return (
@@ -3739,6 +3743,10 @@ interface ViewState {
 }
 const VIEW_STATE_KEY = 'view_state';
 const DOWNLOAD_MODE_KEY = 'download_mode';
+const SINGLE_FILE_ZIP_KEY = 'single_file_zip';
+function parseSingleFileAsZip(raw: unknown): boolean {
+  return raw !== false;
+}
 function parseDownloadMode(raw: unknown): 'grouped' | 'alternate' {
   return raw === 'alternate' ? 'alternate' : 'grouped';
 }
@@ -4470,6 +4478,7 @@ function Extension() {
   const [folderError, setFolderError] = useState<string | null>(null);
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
   const [downloadMode, setDownloadMode] = useState<MultiDownloadMode>('grouped');
+  const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
   const [reorderMode, setReorderMode] = useState<boolean>(false);
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
   const templateWasSelectedRef = useRef<boolean>(false);
@@ -4934,6 +4943,7 @@ function Extension() {
     const init = async (): Promise<void> => {
       try {
         setDownloadMode(parseDownloadMode(await shopify.storage.get(DOWNLOAD_MODE_KEY)));
+        setSingleFileAsZip(parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY)));
       } catch {
       }
       let saved: ViewState | null = null;
@@ -5746,6 +5756,14 @@ function Extension() {
     } catch {
     }
   };
+  const chooseSingleFileAsZip = (asZip: boolean): void => {
+    setSingleFileAsZip(asZip);
+    try {
+      const written = shopify.storage.set(SINGLE_FILE_ZIP_KEY, asZip);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+    }
+  };
   const toggleFolderOpen = (folderId: string): void => {
     setExpandedFolderIds((prev: string[]) =>
       prev.includes(folderId) ? prev.filter((id: string) => id !== folderId) : [...prev, folderId],
@@ -6036,11 +6054,19 @@ function Extension() {
         }
         if (plan.zipName == null) {
           const single = files[0];
-          setDownload({
-            href: singleFileDataUrl(single.content),
-            name: single.name,
-            isZip: false,
-          });
+          if (singleFileAsZip) {
+            setDownload({
+              href: `data:application/zip;base64,${buildZipBase64([single])}`,
+              name: zipNameForFile(single.name),
+              isZip: true,
+            });
+          } else {
+            setDownload({
+              href: singleFileDataUrl(single.content),
+              name: single.name,
+              isZip: false,
+            });
+          }
           setDownloadProgress(null);
           return;
         }
@@ -6062,7 +6088,7 @@ function Extension() {
       }
     };
     prepare();
-  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode]);
+  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
   const downloadBuildFailed = canDownload && downloadFailed;
   const preparingDownload = downloadProgress !== null;
   const onDownloadClick = (): void => {
@@ -7956,6 +7982,21 @@ function Extension() {
             </s-choice>
             <s-choice value="alternate" selected={downloadMode === 'alternate'}>
               Alternate Templates Every Selection
+            </s-choice>
+          </s-choice-list>
+          <s-choice-list
+            label="A download that is one file"
+            name="single-file-download"
+            onChange={(e: any) => {
+              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
+              if (value === 'zip' || value === 'file') chooseSingleFileAsZip(value === 'zip');
+            }}
+          >
+            <s-choice value="zip" selected={singleFileAsZip}>
+              Wrap it in a .zip (always downloads)
+            </s-choice>
+            <s-choice value="file" selected={!singleFileAsZip}>
+              Download the file itself (some browsers ignore this)
             </s-choice>
           </s-choice-list>
           <s-text color="subdued">

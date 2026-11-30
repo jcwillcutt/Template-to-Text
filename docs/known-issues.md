@@ -194,3 +194,6 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   as the zip link, which downloaded; the percent-encoded text link was ignored by the browser). The product rows are exactly the page Shopify
   returned, so Select All / Select All In Stock act on the visible rows only; already-loaded products that match the search locally are shown
   only when Shopify returns nothing for it (text that lives only in metafield values).
+
+* **Single files are wrapped in a zip by default:** browsers (Chrome 152, Safari 26.5, and others reported) ignore a plain single-file data link from the admin
+  while zip data links download. Settings > Download Settings has "A download that is one file": wrap it in a .zip (default) or download the file itself.

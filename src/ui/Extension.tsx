@@ -199,6 +199,7 @@ function Extension() {
   // Selection view: whether the up/down reorder arrows are shown.
   // Settings > Download Settings: how a multi-template download is packaged.
   const [downloadMode, setDownloadMode] = useState<MultiDownloadMode>('grouped');
+  const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
   const [reorderMode, setReorderMode] = useState<boolean>(false);
   // The last template click (double-click detection).
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
@@ -817,6 +818,7 @@ function Extension() {
     const init = async (): Promise<void> => {
       try {
         setDownloadMode(parseDownloadMode(await shopify.storage.get(DOWNLOAD_MODE_KEY)));
+        setSingleFileAsZip(parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY)));
       } catch {
         // No saved setting: the default (group by template) stays.
       }
@@ -1824,6 +1826,16 @@ function Extension() {
     }
   };
 
+  const chooseSingleFileAsZip = (asZip: boolean): void => {
+    setSingleFileAsZip(asZip);
+    try {
+      const written = shopify.storage.set(SINGLE_FILE_ZIP_KEY, asZip);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+      // Storage unavailable: the choice lasts for this session only.
+    }
+  };
+
   const toggleFolderOpen = (folderId: string): void => {
     setExpandedFolderIds((prev: string[]) =>
       prev.includes(folderId) ? prev.filter((id: string) => id !== folderId) : [...prev, folderId],
@@ -2195,11 +2207,19 @@ function Extension() {
         }
         if (plan.zipName == null) {
           const single = files[0];
-          setDownload({
-            href: singleFileDataUrl(single.content),
-            name: single.name,
-            isZip: false,
-          });
+          if (singleFileAsZip) {
+            setDownload({
+              href: `data:application/zip;base64,${buildZipBase64([single])}`,
+              name: zipNameForFile(single.name),
+              isZip: true,
+            });
+          } else {
+            setDownload({
+              href: singleFileDataUrl(single.content),
+              name: single.name,
+              isZip: false,
+            });
+          }
           setDownloadProgress(null);
           return;
         }
@@ -2221,7 +2241,7 @@ function Extension() {
       }
     };
     prepare();
-  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode]);
+  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
 
   // Whether the current selection is valid but the content could not be built.
   const downloadBuildFailed = canDownload && downloadFailed;
@@ -4382,6 +4402,21 @@ function Extension() {
             </s-choice>
             <s-choice value="alternate" selected={downloadMode === 'alternate'}>
               Alternate Templates Every Selection
+            </s-choice>
+          </s-choice-list>
+          <s-choice-list
+            label="A download that is one file"
+            name="single-file-download"
+            onChange={(e: any) => {
+              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
+              if (value === 'zip' || value === 'file') chooseSingleFileAsZip(value === 'zip');
+            }}
+          >
+            <s-choice value="zip" selected={singleFileAsZip}>
+              Wrap it in a .zip (always downloads)
+            </s-choice>
+            <s-choice value="file" selected={!singleFileAsZip}>
+              Download the file itself (some browsers ignore this)
             </s-choice>
           </s-choice-list>
           <s-text color="subdued">
