@@ -24,11 +24,11 @@ import {
 } from './ast';
 import { formatDateTime } from './datetime';
 import { restoreWhitespaceTokens } from './lexicon';
-import { UNRESOLVED_VARIABLE_ERROR_PREFIX, deprecatedSyntaxMarker, unresolvedVariableMarker } from './markers';
+import { UNRESOLVED_VARIABLE_ERROR_PREFIX, deprecatedSyntaxMarker, unknownOptionMarker, unresolvedVariableMarker } from './markers';
 import { evaluateMathExpression } from './math';
 import { parseInline } from './parse';
 import { foreachSelection, noteToPseudoProduct } from './rows';
-import { applyIndex, applyInsert, applyRepeat, applyReplace } from './textops';
+import { CASE_MODES, STRIP_TYPES, applyCase, applyIndex, applyInsert, applyRepeat, applyReplace, applyStrip } from './textops';
 import { applyWordWrap } from './wrap';
 
 // Hard safety cap on while-loop iterations.
@@ -328,6 +328,20 @@ function runSeq(nodes: Node[], from: number, ctx: Ctx, sc: Scope, numeric: boole
         const search = evalNodes(node.search, 0, ctx, sc, false).trim();
         const replacement = evalNodes(node.replacement, 0, ctx, sc, false).trim();
         lv.out += applyReplace(evalNodes(node.body, 0, ctx, sc, false), search, replacement);
+        break;
+      }
+      case 'case': {
+        const mode = evalNodes(node.mode, 0, ctx, sc, false).trim();
+        const body = evalNodes(node.body, 0, ctx, sc, false);
+        const converted = applyCase(body, mode);
+        lv.out += converted === null ? unknownOptionMarker('case', mode, CASE_MODES) : converted;
+        break;
+      }
+      case 'strip': {
+        const type = evalNodes(node.type, 0, ctx, sc, false).trim();
+        const body = evalNodes(node.body, 0, ctx, sc, false);
+        const stripped = applyStrip(body, type);
+        lv.out += stripped === null ? unknownOptionMarker('strip', type, STRIP_TYPES) : stripped;
         break;
       }
       case 'index': {

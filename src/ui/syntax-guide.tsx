@@ -319,6 +319,50 @@ Replace -- substitute every occurrence of a substring in the inner content with 
   {{ #replace=aba, replacement=y }}ababab{{/replace}}
   --> ybab
 
+Case -- change the capitalization of the inner content:
+  -case (name, required): one of
+     upper      ALL CAPITALS            lower      all lower case
+     title      Each Word Capitalized   sentence   First word of each sentence capitalized
+     swap       upper becomes lower and lower becomes upper
+     camel      blueMugName             pascal     BlueMugName
+     snake      blue_mug_name           kebab      blue-mug-name
+     constant   BLUE_MUG_NAME
+     code-39    for Code 39 barcodes: upper case, leading/trailing spaces removed, each run of
+                spaces becomes one -, accents are folded (e becomes e), and every character a
+                Code 39 barcode cannot carry is removed (it carries A-Z 0-9 - . $ / + % only)
+     ascii      plain ASCII: accents folded, curly quotes and long dashes made plain, anything
+                else outside ASCII dropped
+  !case: an unknown name shows a visible error marker listing the choices
+  Ex:
+  {{ #case=upper }}{{ product.title }}{{/case}}
+  -->  BLUE MUG
+  {{ #case=code-39 }}  Blue Mug & Co's  {{/case}}
+  -->  BLUE-MUG-COS
+  {{ #case=kebab }}Blue Mug Name{{/case}}
+  -->  blue-mug-name
+
+Strip -- remove one kind of character from the inner content:
+  -strip (name, required): what to remove, one of
+     upper        upper case letters       lower       lower case letters
+     number       digits 0-9               letter      every letter
+     symbol       punctuation, currency, math and similar signs (apostrophes, colons,
+                  semicolons, dashes, ampersands, $, %, brackets ...) -- letters, digits and
+                  spaces are kept
+     space        every space, tab and line break
+     extra-space  runs of spaces/line breaks become one space, and both ends are trimmed
+     newline      line breaks become a single space, and both ends are trimmed
+     accent       accents removed, letters kept (e becomes e)
+     non-ascii    everything outside plain ASCII
+     html         HTML tags removed and the common entities (&amp; &lt; &gt; &quot; &nbsp;) decoded
+  !strip: an unknown name shows a visible error marker listing the choices
+  Ex:
+  {{ #strip=symbol }}It's a: test; x-y{{/strip}}
+  -->  Its a test xy
+  {{ #strip=number }}SKU-123{{/strip}}
+  -->  SKU-
+  {{ #case=code-39 }}{{ #strip=symbol }}{{ product.title }}{{/strip}}{{/case}}
+  -->  BLUE-MUG   (blocks nest: the inner one runs first)
+
 Index -- one character of the inner content, by position:
   -index (int, required): 0-based position; negative counts back from the end (-1 is the
    last character)
@@ -433,9 +477,23 @@ a global's value can itself contain other tokens, loops, if-blocks, anything a t
 Global variables are READ-ONLY inside a template: {{ $global:NAME = VALUE }} does nothing but show
 an error marker. Change a global's value on its own Settings page, not from inside a template.
 
-A global's own Value cannot reference another global (no global-to-global chaining, yet) -- doing
-so shows an error marker rather than expanding. A NAME that doesn't match any defined global also
-shows an error marker rather than silently rendering nothing, so a typo is easy to spot.
+A global's own Value can use other globals, to any depth: {{ $global:NAME }} inside a global is
+expanded the same way. A global may also be used anywhere a token can be -- inside an {{ #if }}
+condition, inside the options or the content of a function, inside an equation:
+  {{ #if={{ #length }}{{ $global:code }}{{/length}} > 10 }}long{{ #else }}short{{ /if }}
+  {{ #case=upper }}{{ $global:title }}{{/case}}
+
+Safety limit: a global that uses itself (directly, or through other globals) would expand forever,
+so expansion stops after 2000 expansions, about 2 MB of text or about 2 seconds, and each
+reference still unexpanded shows a visible error marker instead.
+
+A NAME that doesn't match any defined global shows an error marker rather than silently rendering
+nothing, so a typo is easy to spot.
+
+Every {{ must have its }}: a global (or template) with an opening pair of double curly braces and
+no closing pair, or a stray closing pair, would close the tag around it when expanded and eat the
+text next to it. A global like that is replaced by an error marker, and the editors for globals
+and templates show a warning while you type.
 
 Example: a global titled "signature" with value "Thanks for shopping with us!" -- referencing
 {{ $global:signature }} in any template outputs "Thanks for shopping with us!" wherever it's placed.
@@ -505,6 +563,8 @@ QUICK REFERENCE
 {{ #chop=COND, direction=L, j=0 }} ... {{/chop}}
 {{ #repeat=N, delineator=X }} ... {{/repeat}}
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
+{{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
+{{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}
 {{ #wrap=N, min_wraps=0, max_wraps=0, hard=FALSE, delineator=X}} ... {{/wrap}}

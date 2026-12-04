@@ -104,8 +104,8 @@ describe('Merge IF and globals', () => {
     }
   });
   it('globals', () => {
-    const globals = { g: 'G{{ product.handle }}', h: '{{ = 1 + 2 }}', n: '{{ $global:g }}' };
-    for (const fileBreak of modes) same('{{ $global:g }}|{{ $global:h }}|{{ $global:n }}|{{ $global:missing }}|{{ $global:g = 2 }}', { products, notes, fileBreak, globals });
+    const globals = { g: 'G{{ product.handle }}', h: '{{ = 1 + 2 }}' };
+    for (const fileBreak of modes) same('{{ $global:g }}|{{ $global:h }}|{{ $global:missing }}|{{ $global:g = 2 }}', { products, notes, fileBreak, globals });
   });
 });
 
@@ -163,6 +163,11 @@ describe('intentional divergences from the legacy engine', () => {
     const body = '{{#notes.foreach n}}[{{ product.note }}]{{/notes.foreach}}';
     expect(normalizeLegacy(runLegacy(body, withNote)).contents[0]).toBe('[hi product-1]'); // evaluated as template code
     expect(runNext(body, withNote).contents[0]).toBe('[hi {{ product.handle }}]');
+  });
+  it('a global may use another global (legacy showed an error marker)', () => {
+    const withGlobals: RunOpts = { products: [makeProduct(1)], fileBreak: 'selection', globals: { g: 'G{{ product.handle }}', n: '[{{ $global:g }}]' } };
+    expect(normalizeLegacy(runLegacy('{{ $global:n }}', withGlobals)).contents[0]).toContain('was not expanded');
+    expect(runNext('{{ $global:n }}', withGlobals).contents[0]).toBe('[Gproduct-1]');
   });
   it('rendering with an empty selection: legacy throws, the new engine renders blanks', () => {
     const empty: RunOpts = { products: [], fileBreak: 'selection' };

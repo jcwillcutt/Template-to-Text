@@ -128,6 +128,10 @@ export const REPEAT_BLOCK = '{{ #repeat=2, delineator= }}\n{{/repeat}}';
 // SEARCH with REPLACEMENT in the rendered inner content.
 export const REPLACE_BLOCK = '{{ #replace=SEARCH, replacement=REPLACEMENT }}\n{{/replace}}';
 
+// Snippets for the "Case" and "Strip" menu options: change the case of, or remove a kind of character from, the inner content.
+export const CASE_BLOCK = '{{ #case=upper }}\n{{/case}}';
+export const STRIP_BLOCK = '{{ #strip=symbol }}\n{{/strip}}';
+
 // Snippet inserted by the "While loop" menu option: a loop that re-tests a boolean condition every
 // step (up to a hard MAX_WHILE_ITERATIONS safety cap) and does not step through the product
 // selection. It MUST be closed with {{/while}}. This is the new, recommended `{{ #while=BOOL }}`

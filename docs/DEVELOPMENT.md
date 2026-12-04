@@ -30,11 +30,19 @@ src/
     ast.ts                   node / condition / context types
     evaluate.ts              AST + context -> text (one pass, document order, resource guards)
     fields.ts                {{ product.* }} / {{ variant.* }} / metafield / selection.* resolution
-    math.ts  datetime.ts  wrap.ts  textops.ts  zip.ts  rows.ts  markers.ts
+    math.ts  datetime.ts  wrap.ts  zip.ts  rows.ts  markers.ts
+    textops.ts               index / repeat / replace / insert, and the case / strip conversions
     plan.ts                  file planning: counts, names, Merge IF grouping, zip names
+    multi.ts                 downloads of several templates at once (grouped / alternate, folders)
     templates-catalog.ts     editor menu snippets + field catalogs
     index.ts                 what the UI imports (test / typecheck entry; not shipped)
-  ui/                        Extension.tsx (all views), syntax guide, search, formatting helpers
+  ui/                        Extension.tsx (all views) and its pure helpers:
+    search-query.ts search.ts   product search grammar and matching, scanner/paste handling
+    interaction.ts              insert-into-text, double-click detection
+    template-list.ts            template list order: pins, folders, search, folder membership
+    view-state.ts               what the main page remembers across reloads; Download Settings keys
+    syntax-guide.tsx format.tsx graphql.ts
+templates/                   ready-made templates (wall-pricing-sheet.html), tested in tests/templates
 scripts/build.mjs            concatenates src/ -> dist/template-to-text.tsx
 scripts/bench.ts             performance comparison
 tests/                       see docs/testing.md
@@ -62,11 +70,19 @@ and the engine inside the bundle renders identically to the one imported from `s
 1. Parse it in `engine/parse.ts` (a new opener/closer pair in `OPENERS`/`CLOSERS`, a node type in `ast.ts`).
 2. Evaluate it in `engine/evaluate.ts`. Loops must follow the loop protocol (`ctx.ctl`, `tick(ctx)` for the step
    budget).
-3. If it introduces a keyword, add it to `RESERVED_ASSIGNMENT_NAMES` and `RESERVED_KEYWORDS_IN_USE`
-   (`engine/lexicon.ts`); `tests/engine/lexicon.test.ts` checks the pair stays consistent.
+3. If it introduces a keyword that could clash with a variable name, add it to `RESERVED_ASSIGNMENT_NAMES` and
+   `RESERVED_KEYWORDS_IN_USE` (`engine/lexicon.ts`); `tests/engine/lexicon.test.ts` checks the pair stays consistent.
+   A block tag that always starts with `#` (like `#case` / `#strip`) does not need to be reserved.
 4. Add behaviour tests (`tests/engine/*.test.ts`), the syntax-guide entry (`template-syntax-guide` is legacy; the
    in-app copy is `src/ui/syntax-guide.tsx`), and a case in the generator (`tests/helpers/template-gen.ts`) if the
    legacy engine had the feature.
+
+## Global variables
+
+`{{ $global:NAME }}` is expanded as **text** in `compileTemplate` (`lexicon.ts: spliceGlobalVariables`), before parsing,
+so a global can be used anywhere a token can. Globals may use globals; expansion is capped (`GLOBAL_MAX_EXPANSIONS`,
+`GLOBAL_MAX_CHARS`, `GLOBAL_MAX_MS`) and a global whose braces do not balance is replaced by a marker. The compile cache
+key includes every global reached, directly or through other globals.
 
 ## Compatibility
 

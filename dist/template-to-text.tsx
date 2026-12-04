@@ -672,7 +672,16 @@ function globalUndefinedMarker(name: string): string {
   return `[[ no global variable named "${name}" is defined -- add one in Settings under Global Vars ]]`;
 }
 function globalNotExpandedMarker(name: string): string {
-  return `[[ global variable "${name}" was not expanded here -- a global cannot reference another global yet ]]`;
+  return `[[ global variable "${name}" was not expanded here -- write it as exactly the global name between double curly braces, with nothing else inside ]]`;
+}
+function globalBracesMarker(name: string): string {
+  return `[[ global variable "${name}" has unbalanced double curly braces -- fix it in Settings under Global Vars ]]`;
+}
+function globalLimitMarker(name: string): string {
+  return `[[ global variable "${name}" was not expanded -- too many nested expansions, it probably refers to itself ]]`;
+}
+function unknownOptionMarker(tag: string, value: string, options: string[]): string {
+  return `[[ unknown ${tag} option "${value}" -- use one of: ${options.join(', ')} ]]`;
 }
 const RESERVED_ASSIGNMENT_NAMES = new Set([
   'length',
@@ -763,12 +772,30 @@ function templateNeedsSelectionObjects(body: string): boolean {
 }
 const GLOBAL_PREFIX = '$global:';
 const GLOBAL_READ_REGEX = /\{\{\s*\$global:([^\s{}.=<>!&|,()]+)\s*\}\}/g;
+const GLOBAL_MAX_EXPANSIONS = 2000;
+const GLOBAL_MAX_CHARS = 2000000;
+const GLOBAL_MAX_MS = 2000;
 function spliceGlobalVariables(body: string, globalBodiesByTitle: Record<string, string>): string {
-  return body.replace(GLOBAL_READ_REGEX, (_match: string, name: string) =>
-    Object.prototype.hasOwnProperty.call(globalBodiesByTitle, name)
-      ? globalBodiesByTitle[name]
-      : globalUndefinedMarker(name),
-  );
+  const started = Date.now();
+  let expansions = 0;
+  let stopped = false;
+  const balanced: Record<string, boolean> = {};
+  let text = body;
+  for (;;) {
+    let changed = false;
+    text = text.replace(GLOBAL_READ_REGEX, (_match: string, name: string) => {
+      if (!Object.prototype.hasOwnProperty.call(globalBodiesByTitle, name)) return globalUndefinedMarker(name);
+      if (!stopped && (expansions >= GLOBAL_MAX_EXPANSIONS || Date.now() - started > GLOBAL_MAX_MS)) stopped = true;
+      if (stopped) return globalLimitMarker(name);
+      if (balanced[name] === undefined) balanced[name] = bracesBalanced(globalBodiesByTitle[name]);
+      if (!balanced[name]) return globalBracesMarker(name);
+      expansions += 1;
+      changed = true;
+      return globalBodiesByTitle[name];
+    });
+    if (!changed) return text;
+    if (text.length > GLOBAL_MAX_CHARS) stopped = true;
+  }
 }
 const BACKSLASH = String.fromCharCode(92);
 const WS = BACKSLASH + 's*';
@@ -839,6 +866,23 @@ function findMatchingClose(text: string, openIndex: number): number {
     i += 1;
   }
   return -1;
+}
+function bracesBalanced(text: string): boolean {
+  let depth = 0;
+  let i = 0;
+  while (i < text.length - 1) {
+    if (text[i] === '{' && text[i + 1] === '{') {
+      depth += 1;
+      i += 2;
+    } else if (text[i] === '}' && text[i + 1] === '}') {
+      if (depth === 0) return false;
+      depth -= 1;
+      i += 2;
+    } else {
+      i += 1;
+    }
+  }
+  return depth === 0;
 }
 function scanTopLevel(text: string, onChar: (i: number, depth: number) => boolean): number {
   let depth = 0;
@@ -1210,6 +1254,140 @@ function applyInsert(
   return (
     beforeChars.slice(0, splitAt).join('') + inner + beforeChars.slice(splitAt).join('') + after
   );
+}
+const isUpperChar = (c: string): boolean => c.toLowerCase() !== c && c.toUpperCase() === c;
+const isLowerChar = (c: string): boolean => c.toUpperCase() !== c && c.toLowerCase() === c;
+const isDigitChar = (c: string): boolean => (c >= '0' && c <= '9') || (c >= '\uff10' && c <= '\uff19');
+const isSpaceChar = (c: string): boolean => /\s/.test(c);
+function isLetterChar(c: string): boolean {
+  if (c.toLowerCase() !== c.toUpperCase()) return true;
+  const code = c.charCodeAt(0);
+  return (
+    code === 0xaa || code === 0xb5 || code === 0xba ||
+    (code >= 0x0590 && code <= 0x06ff) ||
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af)
+  );
+}
+function isSymbolChar(c: string): boolean {
+  const code = c.codePointAt(0) as number;
+  if (code < 0x80) {
+    return (code >= 0x21 && code <= 0x2f) || (code >= 0x3a && code <= 0x40) || (code >= 0x5b && code <= 0x60) || (code >= 0x7b && code <= 0x7e);
+  }
+  if (code >= 0xa1 && code <= 0xbf) return [0xaa, 0xb2, 0xb3, 0xb5, 0xb9, 0xba, 0xbc, 0xbd, 0xbe].indexOf(code) === -1;
+  if (code === 0xd7 || code === 0xf7) return true;
+  if (code >= 0x2010 && code <= 0x2bff) return true;
+  if (code >= 0x3001 && code <= 0x303f) return true;
+  if (code >= 0xfe30 && code <= 0xfe6f) return true;
+  if ((code >= 0xff01 && code <= 0xff0f) || (code >= 0xff1a && code <= 0xff20) || (code >= 0xff3b && code <= 0xff40) || (code >= 0xff5b && code <= 0xff65)) return true;
+  return code >= 0x1f000;
+}
+const ASCII_FOLD: Record<string, string> = {
+  '\u00df': 'ss', '\u00e6': 'ae', '\u00c6': 'AE', '\u0153': 'oe', '\u0152': 'OE', '\u00f8': 'o', '\u00d8': 'O', '\u0111': 'd', '\u0110': 'D', '\u0142': 'l', '\u0141': 'L',
+  '\u00fe': 'th', '\u00de': 'TH', '\u00f0': 'd', '\u00d0': 'D', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2013': '-', '\u2014': '-', '\u2026': '...', '\u00a0': ' ',
+};
+function stripAccents(text: string): string {
+  return typeof text.normalize === 'function' ? text.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : text;
+}
+function toAscii(text: string): string {
+  let out = '';
+  for (const c of Array.from(stripAccents(text))) {
+    if (Object.prototype.hasOwnProperty.call(ASCII_FOLD, c)) out += ASCII_FOLD[c];
+    else if (c.codePointAt(0)! < 0x80) out += c;
+  }
+  return out;
+}
+function words(text: string): string[] {
+  return stripAccents(text)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter((w) => w !== '');
+}
+const capitalize = (w: string): string => (w === '' ? w : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+function toCode39(text: string): string {
+  return toAscii(text)
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Z0-9\-.$/+%]/g, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+const CASE_MODES = [
+  'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
+];
+function applyCase(text: string, mode: string): string | null {
+  switch (mode.trim().toLowerCase()) {
+    case 'upper':
+      return text.toUpperCase();
+    case 'lower':
+      return text.toLowerCase();
+    case 'title':
+      return text.toLowerCase().replace(/(^|[\s\-/([_])([^\s\-/([_])/g, (_m, lead: string, ch: string) => lead + ch.toUpperCase());
+    case 'sentence':
+      return text.toLowerCase().replace(/(^\s*|[.!?]\s+|\n\s*)(\S)/g, (_m, lead: string, ch: string) => lead + ch.toUpperCase());
+    case 'swap':
+      return Array.from(text).map((c) => (isUpperChar(c) ? c.toLowerCase() : isLowerChar(c) ? c.toUpperCase() : c)).join('');
+    case 'camel': {
+      const w = words(text);
+      return w.length === 0 ? '' : w[0].toLowerCase() + w.slice(1).map(capitalize).join('');
+    }
+    case 'pascal':
+      return words(text).map(capitalize).join('');
+    case 'snake':
+      return words(text).join('_').toLowerCase();
+    case 'kebab':
+      return words(text).join('-').toLowerCase();
+    case 'constant':
+      return words(text).join('_').toUpperCase();
+    case 'code-39':
+    case 'code39':
+      return toCode39(text);
+    case 'ascii':
+      return toAscii(text);
+    default:
+      return null;
+  }
+}
+const STRIP_TYPES = [
+  'upper', 'lower', 'number', 'symbol', 'letter', 'space', 'extra-space', 'newline', 'accent', 'non-ascii', 'html',
+];
+const dropWhere = (text: string, drop: (c: string) => boolean): string => Array.from(text).filter((c) => !drop(c)).join('');
+function applyStrip(text: string, type: string): string | null {
+  switch (type.trim().toLowerCase()) {
+    case 'upper':
+      return dropWhere(text, isUpperChar);
+    case 'lower':
+      return dropWhere(text, isLowerChar);
+    case 'number':
+      return dropWhere(text, isDigitChar);
+    case 'symbol':
+      return dropWhere(text, isSymbolChar);
+    case 'letter':
+      return dropWhere(text, isLetterChar);
+    case 'space':
+      return dropWhere(text, isSpaceChar);
+    case 'extra-space':
+      return text.replace(/\s+/g, ' ').trim();
+    case 'newline':
+      return text.replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+    case 'accent':
+      return stripAccents(text);
+    case 'non-ascii':
+      return dropWhere(text, (c) => (c.codePointAt(0) as number) > 0x7e && c !== '\u00a0').replace(/\u00a0/g, ' ');
+    case 'html':
+      return text
+        .replace(/<[^>]*>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&');
+    default:
+      return null;
+  }
 }
 function breakLineIntoRows(line: string, maxChars: number, maxWraps: number): string[] {
   if (line.length <= maxChars) {
@@ -1646,6 +1824,8 @@ const DATE_TIME_TOKEN = '{{ time=MM/dd/yyyy h:mm tt }}';
 const WEEKDAY_DATE_TOKEN = '{{ time=dddd, MMMM d, yyyy }}';
 const REPEAT_BLOCK = '{{ #repeat=2, delineator= }}\n{{/repeat}}';
 const REPLACE_BLOCK = '{{ #replace=SEARCH, replacement=REPLACEMENT }}\n{{/replace}}';
+const CASE_BLOCK = '{{ #case=upper }}\n{{/case}}';
+const STRIP_BLOCK = '{{ #strip=symbol }}\n{{/strip}}';
 const WHILE_BLOCK = '{{ x = 1 }}\n{{ #while={{x}}<5 }}\n{{ x = {{ ={{x}}+1 }} }}\n{{/while}}';
 const INDEX_BLOCK = '{{ #index=0 }}\n{{/index}}';
 const INSERT_BLOCK = '{{ #insert=0, drop=FALSE }}\n{{/insert}}';
@@ -1718,6 +1898,16 @@ interface ReplaceNode {
   k: 'replace';
   search: Node[];
   replacement: Node[];
+  body: Node[];
+}
+interface CaseNode {
+  k: 'case';
+  mode: Node[];
+  body: Node[];
+}
+interface StripNode {
+  k: 'strip';
+  type: Node[];
   body: Node[];
 }
 interface IndexNode {
@@ -1794,6 +1984,8 @@ type Node =
   | ChopNode
   | RepeatNode
   | ReplaceNode
+  | CaseNode
+  | StripNode
   | IndexNode
   | InsertNode
   | WhileNode
@@ -2156,6 +2348,8 @@ type Family =
   | 'chop'
   | 'repeat'
   | 'replace'
+  | 'case'
+  | 'strip'
   | 'while'
   | 'index'
   | 'insert'
@@ -2172,6 +2366,8 @@ const OPENERS: { re: RegExp; fam: Family }[] = [
   { re: /^#(?:chop|trim)=/, fam: 'chop' },
   { re: /^#repeat=/, fam: 'repeat' },
   { re: /^#replace=/, fam: 'replace' },
+  { re: /^#case=/, fam: 'case' },
+  { re: /^#strip=/, fam: 'strip' },
   { re: /^#?while=/, fam: 'while' },
   { re: /^#index=/, fam: 'index' },
   { re: /^#insert=/, fam: 'insert' },
@@ -2189,6 +2385,8 @@ const CLOSERS: { re: RegExp; fam: Family }[] = [
   { re: /^\/(?:chop|trim)$/, fam: 'chop' },
   { re: /^\/repeat$/, fam: 'repeat' },
   { re: /^\/replace$/, fam: 'replace' },
+  { re: /^\/case$/, fam: 'case' },
+  { re: /^\/strip$/, fam: 'strip' },
   { re: /^\/while$/, fam: 'while' },
   { re: /^\/index$/, fam: 'index' },
   { re: /^\/insert$/, fam: 'insert' },
@@ -2318,6 +2516,10 @@ function buildBlock(frame: Frame): Node {
         body: kids,
       };
     }
+    case 'case':
+      return { k: 'case', mode: parseInline(params.trim()), body: kids };
+    case 'strip':
+      return { k: 'strip', type: parseInline(params.trim()), body: kids };
     case 'index':
       return { k: 'index', position: parseInline(params.trim()), body: kids };
     case 'insert': {
@@ -2442,6 +2644,8 @@ function childSeqs(node: Node): Node[][] {
     case 'chop':
     case 'repeat':
     case 'replace':
+    case 'case':
+    case 'strip':
     case 'index':
     case 'insert':
     case 'while':
@@ -2475,6 +2679,8 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
       case 'chop':
       case 'repeat':
       case 'replace':
+      case 'case':
+      case 'strip':
       case 'index':
       case 'insert':
       case 'while':
@@ -2508,8 +2714,19 @@ const cache = new Map<string, Compiled>();
 function compileTemplate(body: string, globalBodiesByTitle: Record<string, string>): Compiled {
   const referenced: [string, string][] = [];
   if (body.indexOf('$global:') !== -1) {
-    for (const name of Object.keys(globalBodiesByTitle)) {
-      if (body.indexOf(GLOBAL_PREFIX + name) !== -1) referenced.push([name, globalBodiesByTitle[name]]);
+    const names = Object.keys(globalBodiesByTitle);
+    const seen = new Set<string>();
+    const queue: string[] = [body];
+    while (queue.length > 0) {
+      const text = queue.pop() as string;
+      if (text.indexOf('$global:') === -1) continue;
+      for (const name of names) {
+        if (!seen.has(name) && text.indexOf(GLOBAL_PREFIX + name) !== -1) {
+          seen.add(name);
+          referenced.push([name, globalBodiesByTitle[name]]);
+          queue.push(globalBodiesByTitle[name]);
+        }
+      }
     }
   }
   const key = referenced.length === 0 ? body : body + '\u0000' + JSON.stringify(referenced);
@@ -2774,6 +2991,20 @@ function runSeq(nodes: Node[], from: number, ctx: Ctx, sc: Scope, numeric: boole
         const search = evalNodes(node.search, 0, ctx, sc, false).trim();
         const replacement = evalNodes(node.replacement, 0, ctx, sc, false).trim();
         lv.out += applyReplace(evalNodes(node.body, 0, ctx, sc, false), search, replacement);
+        break;
+      }
+      case 'case': {
+        const mode = evalNodes(node.mode, 0, ctx, sc, false).trim();
+        const body = evalNodes(node.body, 0, ctx, sc, false);
+        const converted = applyCase(body, mode);
+        lv.out += converted === null ? unknownOptionMarker('case', mode, CASE_MODES) : converted;
+        break;
+      }
+      case 'strip': {
+        const type = evalNodes(node.type, 0, ctx, sc, false).trim();
+        const body = evalNodes(node.body, 0, ctx, sc, false);
+        const stripped = applyStrip(body, type);
+        lv.out += stripped === null ? unknownOptionMarker('strip', type, STRIP_TYPES) : stripped;
         break;
       }
       case 'index': {
@@ -4168,6 +4399,50 @@ Replace -- substitute every occurrence of a substring in the inner content with 
   {{ #replace=aba, replacement=y }}ababab{{/replace}}
   --> ybab
 
+Case -- change the capitalization of the inner content:
+  -case (name, required): one of
+     upper      ALL CAPITALS            lower      all lower case
+     title      Each Word Capitalized   sentence   First word of each sentence capitalized
+     swap       upper becomes lower and lower becomes upper
+     camel      blueMugName             pascal     BlueMugName
+     snake      blue_mug_name           kebab      blue-mug-name
+     constant   BLUE_MUG_NAME
+     code-39    for Code 39 barcodes: upper case, leading/trailing spaces removed, each run of
+                spaces becomes one -, accents are folded (e becomes e), and every character a
+                Code 39 barcode cannot carry is removed (it carries A-Z 0-9 - . $ / + % only)
+     ascii      plain ASCII: accents folded, curly quotes and long dashes made plain, anything
+                else outside ASCII dropped
+  !case: an unknown name shows a visible error marker listing the choices
+  Ex:
+  {{ #case=upper }}{{ product.title }}{{/case}}
+  -->  BLUE MUG
+  {{ #case=code-39 }}  Blue Mug & Co's  {{/case}}
+  -->  BLUE-MUG-COS
+  {{ #case=kebab }}Blue Mug Name{{/case}}
+  -->  blue-mug-name
+
+Strip -- remove one kind of character from the inner content:
+  -strip (name, required): what to remove, one of
+     upper        upper case letters       lower       lower case letters
+     number       digits 0-9               letter      every letter
+     symbol       punctuation, currency, math and similar signs (apostrophes, colons,
+                  semicolons, dashes, ampersands, $, %, brackets ...) -- letters, digits and
+                  spaces are kept
+     space        every space, tab and line break
+     extra-space  runs of spaces/line breaks become one space, and both ends are trimmed
+     newline      line breaks become a single space, and both ends are trimmed
+     accent       accents removed, letters kept (e becomes e)
+     non-ascii    everything outside plain ASCII
+     html         HTML tags removed and the common entities (&amp; &lt; &gt; &quot; &nbsp;) decoded
+  !strip: an unknown name shows a visible error marker listing the choices
+  Ex:
+  {{ #strip=symbol }}It's a: test; x-y{{/strip}}
+  -->  Its a test xy
+  {{ #strip=number }}SKU-123{{/strip}}
+  -->  SKU-
+  {{ #case=code-39 }}{{ #strip=symbol }}{{ product.title }}{{/strip}}{{/case}}
+  -->  BLUE-MUG   (blocks nest: the inner one runs first)
+
 Index -- one character of the inner content, by position:
   -index (int, required): 0-based position; negative counts back from the end (-1 is the
    last character)
@@ -4282,9 +4557,23 @@ a global's value can itself contain other tokens, loops, if-blocks, anything a t
 Global variables are READ-ONLY inside a template: {{ $global:NAME = VALUE }} does nothing but show
 an error marker. Change a global's value on its own Settings page, not from inside a template.
 
-A global's own Value cannot reference another global (no global-to-global chaining, yet) -- doing
-so shows an error marker rather than expanding. A NAME that doesn't match any defined global also
-shows an error marker rather than silently rendering nothing, so a typo is easy to spot.
+A global's own Value can use other globals, to any depth: {{ $global:NAME }} inside a global is
+expanded the same way. A global may also be used anywhere a token can be -- inside an {{ #if }}
+condition, inside the options or the content of a function, inside an equation:
+  {{ #if={{ #length }}{{ $global:code }}{{/length}} > 10 }}long{{ #else }}short{{ /if }}
+  {{ #case=upper }}{{ $global:title }}{{/case}}
+
+Safety limit: a global that uses itself (directly, or through other globals) would expand forever,
+so expansion stops after 2000 expansions, about 2 MB of text or about 2 seconds, and each
+reference still unexpanded shows a visible error marker instead.
+
+A NAME that doesn't match any defined global shows an error marker rather than silently rendering
+nothing, so a typo is easy to spot.
+
+Every {{ must have its }}: a global (or template) with an opening pair of double curly braces and
+no closing pair, or a stray closing pair, would close the tag around it when expanded and eat the
+text next to it. A global like that is replaced by an error marker, and the editors for globals
+and templates show a warning while you type.
 
 Example: a global titled "signature" with value "Thanks for shopping with us!" -- referencing
 {{ $global:signature }} in any template outputs "Thanks for shopping with us!" wherever it's placed.
@@ -4354,6 +4643,8 @@ QUICK REFERENCE
 {{ #chop=COND, direction=L, j=0 }} ... {{/chop}}
 {{ #repeat=N, delineator=X }} ... {{/repeat}}
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
+{{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
+{{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}
 {{ #wrap=N, min_wraps=0, max_wraps=0, hard=FALSE, delineator=X}} ... {{/wrap}}
@@ -5371,6 +5662,8 @@ function Extension() {
                 <s-button onClick={() => onInsert(WRAP_BLOCK)}>Word wrap</s-button>
                 <s-button onClick={() => onInsert(REPEAT_BLOCK)}>Repeat</s-button>
                 <s-button onClick={() => onInsert(REPLACE_BLOCK)}>Replace</s-button>
+                <s-button onClick={() => onInsert(CASE_BLOCK)}>Case</s-button>
+                <s-button onClick={() => onInsert(STRIP_BLOCK)}>Strip</s-button>
                 <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
                 <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
                 <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
@@ -6714,7 +7007,8 @@ function Extension() {
           </s-stack>
 
           <s-text-area
-            label="Body"ssibilityVisibility="exclusive"
+            label="Body"
+            labelAccessibilityVisibility="exclusive"
             value={editorBody}
             rows={16}
             maxLength={1000000}
@@ -6722,6 +7016,14 @@ function Extension() {
             autocomplete="off"
             onInput={(e: any) => setEditorBody(e.currentTarget.value)}
           />
+          {bracesBalanced(stripComments(editorBody)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                A tag in this template is missing its closing braces, or has an extra pair. Text next to it will not
+                render as intended. Check each opening pair of braces has its closing pair.
+              </s-text>
+            </s-banner>
+          )}
 
           <s-text-field
             label="Merge IF:"
@@ -8172,7 +8474,15 @@ function Extension() {
             placeholder="What {{ $global:TITLE }} should evaluate to. Place {{ insert }} where you want to insert a variable, then choose it from the Insert menus above."
             onInput={(e: any) => setGlobalVarBodyDraft(e.currentTarget.value)}
           />
-          {renderInsertMenus('global-', insertIntoGlobalBody, false)}
+          {bracesBalanced(stripComments(globalVarBodyDraft)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                This value has an opening pair of braces without its closing pair, or an extra closing pair. Used in a
+                template it would be replaced by an error message, because it would otherwise break the tag around it.
+              </s-text>
+            </s-banner>
+          )}
+          {renderInsertMenus('global-', insertIntoGlobalBody, true)}
           <s-text color="subdued">
             Reference a global variable in any template with {'{{ $global:'}
             {globalVarTitleDraft.trim() || 'TITLE'}

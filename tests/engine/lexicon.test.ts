@@ -72,8 +72,8 @@ describe('whitespace tokens', () => {
 });
 
 describe('global splice', () => {
-  it('replaces bare reads only, once, without recursion', () => {
-    expect(spliceGlobalVariables('{{ $global:a }}|{{$global:b}}', { a: '1', b: '{{ $global:a }}' })).toBe('1|{{ $global:a }}');
+  it('replaces bare reads only, including reads inside other globals', () => {
+    expect(spliceGlobalVariables('{{ $global:a }}|{{$global:b}}', { a: '1', b: '{{ $global:a }}' })).toBe('1|1');
     expect(spliceGlobalVariables('{{ $global:zzz }}', {})).toContain('no global variable named "zzz"');
     expect(spliceGlobalVariables('{{ $global:a = 1 }}', { a: 'x' })).toBe('{{ $global:a = 1 }}');
   });

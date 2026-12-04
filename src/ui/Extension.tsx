@@ -1346,6 +1346,8 @@ function Extension() {
                 <s-button onClick={() => onInsert(WRAP_BLOCK)}>Word wrap</s-button>
                 <s-button onClick={() => onInsert(REPEAT_BLOCK)}>Repeat</s-button>
                 <s-button onClick={() => onInsert(REPLACE_BLOCK)}>Replace</s-button>
+                <s-button onClick={() => onInsert(CASE_BLOCK)}>Case</s-button>
+                <s-button onClick={() => onInsert(STRIP_BLOCK)}>Strip</s-button>
                 <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
                 <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
                 <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
@@ -1538,8 +1540,8 @@ function Extension() {
     setEditorBody((prev) => insertIntoText(prev, token));
   };
 
-  // The global-variable editor's own Insert menus (same menus as the template editor, minus the Global variables
-  // section: a global cannot reference another global).
+  // The global-variable editor's own Insert menus (the same menus as the template editor: a global may use other
+  // globals).
   const insertIntoGlobalBody = (token: string): void => {
     setGlobalVarBodyDraft((prev) => insertIntoText(prev, token));
   };
@@ -3032,7 +3034,8 @@ function Extension() {
           </s-stack>
 
           <s-text-area
-            label="Body"ssibilityVisibility="exclusive"
+            label="Body"
+            labelAccessibilityVisibility="exclusive"
             value={editorBody}
             rows={16}
             maxLength={1000000}
@@ -3040,6 +3043,14 @@ function Extension() {
             autocomplete="off"
             onInput={(e: any) => setEditorBody(e.currentTarget.value)}
           />
+          {bracesBalanced(stripComments(editorBody)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                A tag in this template is missing its closing braces, or has an extra pair. Text next to it will not
+                render as intended. Check each opening pair of braces has its closing pair.
+              </s-text>
+            </s-banner>
+          )}
 
           <s-text-field
             label="Merge IF:"
@@ -4601,7 +4612,15 @@ function Extension() {
             placeholder="What {{ $global:TITLE }} should evaluate to. Place {{ insert }} where you want to insert a variable, then choose it from the Insert menus above."
             onInput={(e: any) => setGlobalVarBodyDraft(e.currentTarget.value)}
           />
-          {renderInsertMenus('global-', insertIntoGlobalBody, false)}
+          {bracesBalanced(stripComments(globalVarBodyDraft)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                This value has an opening pair of braces without its closing pair, or an extra closing pair. Used in a
+                template it would be replaced by an error message, because it would otherwise break the tag around it.
+              </s-text>
+            </s-banner>
+          )}
+          {renderInsertMenus('global-', insertIntoGlobalBody, true)}
           <s-text color="subdued">
             Reference a global variable in any template with {'{{ $global:'}
             {globalVarTitleDraft.trim() || 'TITLE'}

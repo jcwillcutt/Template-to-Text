@@ -153,7 +153,7 @@ describe('global variables', () => {
   it('globals are read-only', () => {
     expect(render('{{ $global:g = 5 }}', { globals: { g: 'v' } })).toContain('read-only');
   });
-  it('a global that references another global shows a marker (no nesting)', () => {
-    expect(render('{{ $global:a }}', { globals: { a: '{{ $global:b }}', b: 'x' } })).toContain('was not expanded');
+  it('a global may use another global (nesting is unrestricted)', () => {
+    expect(render('{{ $global:a }}', { globals: { a: '[{{ $global:b }}]', b: 'x{{ $global:c }}', c: 'y' } })).toBe('[xy]');
   });
 });

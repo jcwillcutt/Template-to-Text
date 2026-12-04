@@ -274,6 +274,8 @@ type Family =
   | 'chop'
   | 'repeat'
   | 'replace'
+  | 'case'
+  | 'strip'
   | 'while'
   | 'index'
   | 'insert'
@@ -293,6 +295,8 @@ const OPENERS: { re: RegExp; fam: Family }[] = [
   { re: /^#(?:chop|trim)=/, fam: 'chop' },
   { re: /^#repeat=/, fam: 'repeat' },
   { re: /^#replace=/, fam: 'replace' },
+  { re: /^#case=/, fam: 'case' },
+  { re: /^#strip=/, fam: 'strip' },
   { re: /^#?while=/, fam: 'while' },
   { re: /^#index=/, fam: 'index' },
   { re: /^#insert=/, fam: 'insert' },
@@ -312,6 +316,8 @@ const CLOSERS: { re: RegExp; fam: Family }[] = [
   { re: /^\/(?:chop|trim)$/, fam: 'chop' },
   { re: /^\/repeat$/, fam: 'repeat' },
   { re: /^\/replace$/, fam: 'replace' },
+  { re: /^\/case$/, fam: 'case' },
+  { re: /^\/strip$/, fam: 'strip' },
   { re: /^\/while$/, fam: 'while' },
   { re: /^\/index$/, fam: 'index' },
   { re: /^\/insert$/, fam: 'insert' },
@@ -448,6 +454,10 @@ function buildBlock(frame: Frame): Node {
         body: kids,
       };
     }
+    case 'case':
+      return { k: 'case', mode: parseInline(params.trim()), body: kids };
+    case 'strip':
+      return { k: 'strip', type: parseInline(params.trim()), body: kids };
     case 'index':
       return { k: 'index', position: parseInline(params.trim()), body: kids };
     case 'insert': {
@@ -583,6 +593,8 @@ function childSeqs(node: Node): Node[][] {
     case 'chop':
     case 'repeat':
     case 'replace':
+    case 'case':
+    case 'strip':
     case 'index':
     case 'insert':
     case 'while':
@@ -619,6 +631,8 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
       case 'chop':
       case 'repeat':
       case 'replace':
+      case 'case':
+      case 'strip':
       case 'index':
       case 'insert':
       case 'while':
@@ -656,10 +670,22 @@ const CACHE_LIMIT = 24;
 const cache = new Map<string, Compiled>();
 
 export function compileTemplate(body: string, globalBodiesByTitle: Record<string, string>): Compiled {
+  // The globals this template uses, directly or through other globals (a global may use globals).
   const referenced: [string, string][] = [];
   if (body.indexOf('$global:') !== -1) {
-    for (const name of Object.keys(globalBodiesByTitle)) {
-      if (body.indexOf(GLOBAL_PREFIX + name) !== -1) referenced.push([name, globalBodiesByTitle[name]]);
+    const names = Object.keys(globalBodiesByTitle);
+    const seen = new Set<string>();
+    const queue: string[] = [body];
+    while (queue.length > 0) {
+      const text = queue.pop() as string;
+      if (text.indexOf('$global:') === -1) continue;
+      for (const name of names) {
+        if (!seen.has(name) && text.indexOf(GLOBAL_PREFIX + name) !== -1) {
+          seen.add(name);
+          referenced.push([name, globalBodiesByTitle[name]]);
+          queue.push(globalBodiesByTitle[name]);
+        }
+      }
     }
   }
   const key = referenced.length === 0 ? body : body + '\u0000' + JSON.stringify(referenced);

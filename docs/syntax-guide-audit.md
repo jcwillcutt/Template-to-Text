@@ -13,6 +13,14 @@ guide (and its in-app copy in `src/ui/syntax-guide.tsx`) is what is wrong, not t
 | 9 Wrap | `{{#wrap=10, ...delineator={{ /return }}}}` on "The Best New Product" -> `The Best New / Product` | Width 10 breaks before "New": `The Best` / `New` / `Product`. | Fix the sample output (or use width 12). |
 | 9 Wrap | `delineator= / ` -> `The Best /New /Product//` | Typed spaces around a delineator are **trimmed**: result is `The Best/New/Product/`. | Say so, and show `delineator={{ /space }}/{{ /space }}` for a padded separator. |
 
+## Added since the audit
+
+* §9 gained **Case** (`{{ #case=... }}`) and **Strip** (`{{ #strip=... }}`); their examples are in
+  `tests/engine/syntax-guide.test.ts` and `tests/engine/case-strip.test.ts` (not run on the legacy engine, which lacks them).
+* §14 (global variables) now says globals may use globals (guarded by an expansion/size/time limit), may be used inside
+  functions and conditions, and that unbalanced `{{ }}` in a global is replaced by an error marker.
+* §6 says block tools run inside conditions and equations.
+
 ## Ambiguities worth documenting (behaviour is correct, text is silent)
 
 * A `{{ #repeat=N }}` count that is not a whole number >= 1 renders nothing; `N=1` renders the content once.

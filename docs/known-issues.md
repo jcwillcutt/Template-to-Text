@@ -195,5 +195,10 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   returned, so Select All / Select All In Stock act on the visible rows only; already-loaded products that match the search locally are shown
   only when Shopify returns nothing for it (text that lives only in metafield values).
 
+* **Globals, `#case` / `#strip`, brace guard:** globals can use globals (guarded: 2,000 expansions / ~2 MB / ~2 s, then a marker); a global with
+  unbalanced `{{ }}` is replaced by a marker instead of eating the text around it (that is what produced `{{/length}}>15 }}Small...` in the output: the
+  global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
+  (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
+  copy, which made its label visible.
 * **Single files are wrapped in a zip by default:** browsers (Chrome 152, Safari 26.5, and others reported) ignore a plain single-file data link from the admin
   while zip data links download. Settings > Download Settings has "A download that is one file": wrap it in a .zip (default) or download the file itself.

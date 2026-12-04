@@ -15,7 +15,7 @@ describe('global variable editor has the template editor Insert menus', () => {
   const modal = between('id="global-var-modal"', '</s-modal>');
   it('shows both Insert buttons and both menus inside the modal', () => {
     expect(modal).toContain("renderInsertButtons('global-')");
-    expect(modal).toContain("renderInsertMenus('global-', insertIntoGlobalBody, false)");
+    expect(modal).toContain("renderInsertMenus('global-', insertIntoGlobalBody, true)");
   });
   it('inserts into the global value draft, not the template body', () => {
     expect(src).toMatch(/const insertIntoGlobalBody = [\s\S]{0,80}setGlobalVarBodyDraft\(\(prev\) => insertIntoText\(prev, token\)\)/);
@@ -29,8 +29,16 @@ describe('global variable editor has the template editor Insert menus', () => {
     expect(src).toContain('commandFor={`${prefix}insert-variable-menu`}');
     expect(src).toContain('commandFor={`${prefix}insert-special-menu`}');
   });
-  it('a global cannot reference another global, so the Global variables section is only for templates', () => {
+  it('a global may use other globals, so the global editor offers the Global variables section too', () => {
     expect(src).toContain('withGlobals && globalVars.length > 0');
+    expect(src).toContain("{renderInsertMenus('global-', insertIntoGlobalBody, true)}");
+  });
+  it('offers the Case and Strip functions', () => {
+    expect(src).toContain('onInsert(CASE_BLOCK)');
+    expect(src).toContain('onInsert(STRIP_BLOCK)');
+  });
+  it('warns about unbalanced double curly braces in a template and in a global', () => {
+    expect(src.match(/bracesBalanced\(stripComments\(/g)).toHaveLength(2);
   });
   it('offers the whitespace-control snippets', () => {
     expect(src).toContain('TRIM_BEFORE_SNIPPET');
@@ -321,5 +329,14 @@ describe('single file download wrapped in a zip by default', () => {
     expect(src).toContain('parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY))');
     expect(src).toContain('shopify.storage.set(SINGLE_FILE_ZIP_KEY, asZip)');
     expect(src).toContain('Wrap it in a .zip (always downloads)');
+  });
+});
+
+describe('JSX attributes are intact', () => {
+  it('no attribute is glued to the end of a previous quoted value', () => {
+    expect(src).not.toMatch(/="[^"\n]*"[A-Za-z]+=/);
+  });
+  it('the template body label is hidden visually (kept for accessibility)', () => {
+    expect(src).toContain('label="Body"\n            labelAccessibilityVisibility="exclusive"');
   });
 });

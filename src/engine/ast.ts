@@ -88,6 +88,19 @@ export interface ReplaceNode {
   body: Node[];
 }
 
+// `{{ #case=MODE }}...{{/case}}` and `{{ #strip=TYPE }}...{{/strip}}`: the option is an inline expression.
+export interface CaseNode {
+  k: 'case';
+  mode: Node[];
+  body: Node[];
+}
+
+export interface StripNode {
+  k: 'strip';
+  type: Node[];
+  body: Node[];
+}
+
 export interface IndexNode {
   k: 'index';
   position: Node[];
@@ -176,6 +189,8 @@ export type Node =
   | ChopNode
   | RepeatNode
   | ReplaceNode
+  | CaseNode
+  | StripNode
   | IndexNode
   | InsertNode
   | WhileNode
