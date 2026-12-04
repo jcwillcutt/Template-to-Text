@@ -33,6 +33,9 @@ describe('global variable editor has the template editor Insert menus', () => {
     expect(src).toContain('withGlobals && globalVars.length > 0');
     expect(src).toContain("{renderInsertMenus('global-', insertIntoGlobalBody, true)}");
   });
+  it('offers the Else if snippet', () => {
+    expect(src).toContain('onInsert(IFELSE_BLOCK)');
+  });
   it('offers the Case and Strip functions', () => {
     expect(src).toContain('onInsert(CASE_BLOCK)');
     expect(src).toContain('onInsert(STRIP_BLOCK)');

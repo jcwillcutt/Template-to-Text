@@ -1351,6 +1351,7 @@ function Extension() {
                 <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
                 <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
                 <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
+                <s-button onClick={() => onInsert(IFELSE_BLOCK)}>Else if</s-button>
                 <s-button onClick={() => onInsert(COMMENT_BLOCK)}>Comment block</s-button>
                 <s-button onClick={() => onInsert(BREAK_TOKEN_BLOCK)}>Break</s-button>
                 <s-button onClick={() => onInsert(SKIP_TOKEN_BLOCK)}>Skip</s-button>

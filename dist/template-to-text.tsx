@@ -1816,6 +1816,7 @@ const VARIANT_FIELD_TOKENS: { token: string; label: string }[] = VARIANT_FIELD_D
 const FOREACH_BLOCK =
   '{{#selection.foreach product, i=0}}\n{{ product.title }} , {{ product.handle }}\n{{/selection.foreach product}}';
 const IF_BLOCK = '{{ #if={{ =0 }} }}\n{{ /if }}';
+const IFELSE_BLOCK = '{{ #ifelse={{ =0 }} }}\n';
 const CHOP_BLOCK = '{{ #chop={{ {{j}}==3 }}, direction=L, j=1 }}\n{{/chop}}';
 const LENGTH_TOKEN = '{{ #length }}{{ product.title }}{{/length}}';
 const DATE_TOKEN = '{{ time=MM/dd/yyyy }}';
@@ -1878,6 +1879,7 @@ interface IfNode {
   cond: Cond;
   condText: string;
   then: Node[];
+  elseIfs?: { cond: Cond; condText: string; then: Node[] }[];
   otherwise: Node[] | null;
 }
 interface ChopNode {
@@ -2408,6 +2410,12 @@ interface Frame {
   kids: Node[];
   elseInner: string | null;
   elseKids: Node[] | null;
+  links?: { inner: string; params: string; kids: Node[] }[];
+}
+function frameTarget(frame: Frame): Node[] {
+  if (frame.elseKids) return frame.elseKids;
+  if (frame.links && frame.links.length > 0) return frame.links[frame.links.length - 1].kids;
+  return frame.kids;
 }
 function segmentsKV(raw: string, from = 0): { key: string; value: string }[] {
   const out: { key: string; value: string }[] = [];
@@ -2487,6 +2495,9 @@ function buildBlock(frame: Frame): Node {
   switch (fam) {
     case 'if': {
       const node: IfNode = { k: 'if', cond: parseCond(params), condText: params, then: kids, otherwise: frame.elseKids };
+      if (frame.links && frame.links.length > 0) {
+        node.elseIfs = frame.links.map((l) => ({ cond: parseCond(l.params), condText: l.params, then: l.kids }));
+      }
       return node;
     }
     case 'chop':
@@ -2567,17 +2578,21 @@ function parseFull(text: string): Compiled {
   const stack: Frame[] = [];
   const target = (): Node[] => {
     const top = stack[stack.length - 1];
-    return top ? (top.elseKids ?? top.kids) : root;
+    return top ? frameTarget(top) : root;
   };
   const targetOf = (idx: number): Node[] => {
     const f = stack[idx - 1];
-    return f ? (f.elseKids ?? f.kids) : root;
+    return f ? frameTarget(f) : root;
   };
   const unwind = (idx: number): void => {
     const frame = stack[idx];
     const into = targetOf(idx);
     pushNode(into, textNode('{{' + frame.openInner + '}}'));
     for (const n of frame.kids) pushNode(into, n);
+    for (const link of frame.links || []) {
+      pushNode(into, textNode('{{' + link.inner + '}}'));
+      for (const n of link.kids) pushNode(into, n);
+    }
     if (frame.elseKids) {
       pushNode(into, textNode('{{' + frame.elseInner + '}}'));
       for (const n of frame.elseKids) pushNode(into, n);
@@ -2597,6 +2612,16 @@ function parseFull(text: string): Compiled {
         if (top && top.fam === 'if' && top.elseKids === null) {
           top.elseKids = [];
           top.elseInner = inner;
+        } else {
+          pushNode(target(), textNode('{{' + inner + '}}'));
+        }
+        continue;
+      }
+      const ifelse = /^#ifelse=/.exec(head);
+      if (ifelse) {
+        const top = stack[stack.length - 1];
+        if (top && top.fam === 'if' && top.elseKids === null) {
+          (top.links = top.links || []).push({ inner, params: head.slice(ifelse[0].length), kids: [] });
         } else {
           pushNode(target(), textNode('{{' + inner + '}}'));
         }
@@ -2637,8 +2662,11 @@ function parseFull(text: string): Compiled {
 }
 function childSeqs(node: Node): Node[][] {
   switch (node.k) {
-    case 'if':
-      return node.otherwise ? [node.then, node.otherwise] : [node.then];
+    case 'if': {
+      const seqs = [node.then, ...(node.elseIfs || []).map((e) => e.then)];
+      if (node.otherwise) seqs.push(node.otherwise);
+      return seqs;
+    }
     case 'assign':
       return [node.value];
     case 'chop':
@@ -2671,6 +2699,7 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
     switch (node.k) {
       case 'if':
         node.then = flattenForeachInsideWhile(node.then, inWhile);
+        for (const e of node.elseIfs || []) e.then = flattenForeachInsideWhile(e.then, inWhile);
         if (node.otherwise) node.otherwise = flattenForeachInsideWhile(node.otherwise, inWhile);
         break;
       case 'assign':
@@ -2947,20 +2976,32 @@ function runSeq(nodes: Node[], from: number, ctx: Ctx, sc: Scope, numeric: boole
         if (node.v > ctx.ctl) ctx.ctl = node.v;
         break;
       case 'if': {
-        ctx.sawMarker = false;
-        let result = false;
-        try {
-          result = evalCond(node.cond, ctx, sc);
-        } catch {
-          result = false;
-        }
-        if (ctx.sawMarker) {
+        let chosen: Node[] | null | undefined = node.otherwise;
+        let failed = false;
+        const links = node.elseIfs || [];
+        for (let b = -1; b < links.length; b++) {
+          const cond = b < 0 ? node.cond : links[b].cond;
+          const condText = b < 0 ? node.condText : links[b].condText;
           ctx.sawMarker = false;
-          lv.out += evalNodes(parseInline(node.condText), 0, ctx, sc, false);
-        } else if (result) {
-          if (runSeq(node.then, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
-        } else if (node.otherwise) {
-          if (runSeq(node.otherwise, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
+          let result = false;
+          try {
+            result = evalCond(cond, ctx, sc);
+          } catch {
+            result = false;
+          }
+          if (ctx.sawMarker) {
+            ctx.sawMarker = false;
+            lv.out += evalNodes(parseInline(condText), 0, ctx, sc, false);
+            failed = true;
+            break;
+          }
+          if (result) {
+            chosen = b < 0 ? node.then : links[b].then;
+            break;
+          }
+        }
+        if (!failed && chosen) {
+          if (runSeq(chosen, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
         }
         break;
       }
@@ -4282,6 +4323,17 @@ Example:
 
 {{ #else }} is optional. If blocks can be nested inside each other and inside loops.
 
+Else if -- {{ #ifelse=CONDITION }} adds another branch to an open {{ #if }}, tried in order after
+the first condition; the first TRUE branch is shown and the rest are skipped. Use it as many times
+as you need before the optional {{ #else }}; a single {{ /if }} closes the whole chain:
+  {{ #if={{ n }} >= 90 }}A
+  {{ #ifelse={{ n }} >= 80 }}B
+  {{ #ifelse={{ n }} >= 70 }}C
+  {{ #else }}F
+  {{ /if }}
+  -ifelse (bool expr, required): same rules as {{ #if }} (block tools and tokens work inside it)
+  !ifelse: only valid between an {{ #if }} and its {{ #else }}; anywhere else it is shown as text
+
 
 8. LOOPS
 ---------
@@ -4633,7 +4685,7 @@ QUICK REFERENCE
 {{ x = VALUE }}  {{ x }}                {{ = EXPR }}
 {{ $x = VALUE }}  {{ $x }}              (collision-safe variable form)
 {{ $global:NAME }}                      (read-only, defined in Settings > Global Vars)
-{{ #if=COND }} ... {{ #else }} ... {{ /if }}
+{{ #if=COND }} ... {{ #ifelse=COND }} ... {{ #else }} ... {{ /if }}
 {{ #variants.foreach v, l=0 }} ... {{/variants.foreach}}
 {{ #tags.foreach tag, i=0 }} ... {{/tags.foreach}}
 {{ #metafields.foreach mf, i=0 }} ... {{/metafields.foreach}}
@@ -5667,6 +5719,7 @@ function Extension() {
                 <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
                 <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
                 <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
+                <s-button onClick={() => onInsert(IFELSE_BLOCK)}>Else if</s-button>
                 <s-button onClick={() => onInsert(COMMENT_BLOCK)}>Comment block</s-button>
                 <s-button onClick={() => onInsert(BREAK_TOKEN_BLOCK)}>Break</s-button>
                 <s-button onClick={() => onInsert(SKIP_TOKEN_BLOCK)}>Skip</s-button>

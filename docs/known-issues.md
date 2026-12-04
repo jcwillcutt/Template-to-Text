@@ -200,5 +200,6 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
   (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
   copy, which made its label visible.
+* **`{{ #ifelse=COND }}`** (else-if) is available inside `#if` blocks, any number of times, closed by the one `{{ /if }}` (syntax guide section 7; `tests/engine/ifelse.test.ts`).
 * **Single files are wrapped in a zip by default:** browsers (Chrome 152, Safari 26.5, and others reported) ignore a plain single-file data link from the admin
   while zip data links download. Settings > Download Settings has "A download that is one file": wrap it in a .zip (default) or download the file itself.

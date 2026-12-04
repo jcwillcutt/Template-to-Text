@@ -202,6 +202,17 @@ Example:
 
 {{ #else }} is optional. If blocks can be nested inside each other and inside loops.
 
+Else if -- {{ #ifelse=CONDITION }} adds another branch to an open {{ #if }}, tried in order after
+the first condition; the first TRUE branch is shown and the rest are skipped. Use it as many times
+as you need before the optional {{ #else }}; a single {{ /if }} closes the whole chain:
+  {{ #if={{ n }} >= 90 }}A
+  {{ #ifelse={{ n }} >= 80 }}B
+  {{ #ifelse={{ n }} >= 70 }}C
+  {{ #else }}F
+  {{ /if }}
+  -ifelse (bool expr, required): same rules as {{ #if }} (block tools and tokens work inside it)
+  !ifelse: only valid between an {{ #if }} and its {{ #else }}; anywhere else it is shown as text
+
 
 8. LOOPS
 ---------
@@ -553,7 +564,7 @@ QUICK REFERENCE
 {{ x = VALUE }}  {{ x }}                {{ = EXPR }}
 {{ $x = VALUE }}  {{ $x }}              (collision-safe variable form)
 {{ $global:NAME }}                      (read-only, defined in Settings > Global Vars)
-{{ #if=COND }} ... {{ #else }} ... {{ /if }}
+{{ #if=COND }} ... {{ #ifelse=COND }} ... {{ #else }} ... {{ /if }}
 {{ #variants.foreach v, l=0 }} ... {{/variants.foreach}}
 {{ #tags.foreach tag, i=0 }} ... {{/tags.foreach}}
 {{ #metafields.foreach mf, i=0 }} ... {{/metafields.foreach}}

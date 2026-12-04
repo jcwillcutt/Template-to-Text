@@ -62,6 +62,9 @@ export interface IfNode {
   // contains an unresolved-variable marker.
   condText: string;
   then: Node[];
+  // `{{ #ifelse=COND }}` branches, in order, tried after `cond` and before `otherwise`. Kept as a flat list (not nested
+  // ifs) so a chain can be any length.
+  elseIfs?: { cond: Cond; condText: string; then: Node[] }[];
   otherwise: Node[] | null;
 }
 

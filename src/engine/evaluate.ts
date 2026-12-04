@@ -282,22 +282,36 @@ function runSeq(nodes: Node[], from: number, ctx: Ctx, sc: Scope, numeric: boole
         if (node.v > ctx.ctl) ctx.ctl = node.v;
         break;
       case 'if': {
-        ctx.sawMarker = false;
-        let result = false;
-        try {
-          result = evalCond(node.cond, ctx, sc);
-        } catch {
-          result = false;
-        }
-        if (ctx.sawMarker) {
-          // Part of the condition never evaluated (a bare variable in an equation). Show the failure
-          // where the block's output would have gone instead of silently choosing a branch.
+        // The branches in order: the `#if` condition, then each `#ifelse`. The first TRUE one is shown; with none,
+        // the `#else` branch (if any).
+        let chosen: Node[] | null | undefined = node.otherwise;
+        let failed = false;
+        const links = node.elseIfs || [];
+        for (let b = -1; b < links.length; b++) {
+          const cond = b < 0 ? node.cond : links[b].cond;
+          const condText = b < 0 ? node.condText : links[b].condText;
           ctx.sawMarker = false;
-          lv.out += evalNodes(parseInline(node.condText), 0, ctx, sc, false);
-        } else if (result) {
-          if (runSeq(node.then, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
-        } else if (node.otherwise) {
-          if (runSeq(node.otherwise, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
+          let result = false;
+          try {
+            result = evalCond(cond, ctx, sc);
+          } catch {
+            result = false;
+          }
+          if (ctx.sawMarker) {
+            // Part of the condition never evaluated (a bare variable in an equation). Show the failure
+            // where the block's output would have gone instead of silently choosing a branch.
+            ctx.sawMarker = false;
+            lv.out += evalNodes(parseInline(condText), 0, ctx, sc, false);
+            failed = true;
+            break;
+          }
+          if (result) {
+            chosen = b < 0 ? node.then : links[b].then;
+            break;
+          }
+        }
+        if (!failed && chosen) {
+          if (runSeq(chosen, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
         }
         break;
       }

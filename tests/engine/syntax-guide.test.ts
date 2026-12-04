@@ -40,6 +40,7 @@ const cases: [string, string, string, ProductData[]?, ('product' | 'selection')?
   ['8e. while', '{{ x = 1 }}{{ #while={{x}}<5 }}{{ x }},{{ x = {{ ={{x}}+1 }} }}{{/while}}', '1,2,3,4,'],
   ['9. length', '{{ #length }}{{ product.title }}{{/length}}', '8'],
   ['9. chop', '{{ #chop={{ {{j}}==3 }}, direction=L, j=0 }}{{ product.title }}{{/chop}}', 'Blu'],
+  ['7. else if chain', '{{ n = 75 }}{{ #if={{ n }} >= 90 }}A{{ #ifelse={{ n }} >= 80 }}B{{ #ifelse={{ n }} >= 70 }}C{{ #else }}F{{ /if }}', 'C'],
   ['9. replace', '{{ #replace=aba, replacement=y }}ababab{{/replace}}', 'ybab'],
   ['9. case upper', '{{ #case=upper }}{{ product.title }}{{/case}}', 'BLUE MUG'],
   ['9. case code-39', "{{ #case=code-39 }}  Blue Mug & Co's  {{/case}}", 'BLUE-MUG-COS'],
@@ -92,7 +93,7 @@ describe('guide examples whose stated output is NOT what the engine does (docume
 
 describe('the examples that hold also hold on the legacy engine (no behaviour changed)', () => {
   // The case/strip examples are new functions the legacy engine does not have.
-  const stable = cases.filter(([name]) => !['5. variable math', '7. if / else', '8e. while'].includes(name) && !/^9\. (case|strip)/.test(name));
+  const stable = cases.filter(([name]) => !['5. variable math', '7. if / else', '8e. while'].includes(name) && !/^(9\. (case|strip)|7\. else if)/.test(name));
   for (const [name, tpl, , ps, fb] of stable) {
     it(name, () => {
       const o = { products: ps ?? [mug], fileBreak: (fb ?? 'product') as 'product' | 'selection' };

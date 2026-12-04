@@ -20,6 +20,7 @@ guide (and its in-app copy in `src/ui/syntax-guide.tsx`) is what is wrong, not t
 * §14 (global variables) now says globals may use globals (guarded by an expansion/size/time limit), may be used inside
   functions and conditions, and that unbalanced `{{ }}` in a global is replaced by an error marker.
 * §6 says block tools run inside conditions and equations.
+* §7 gained **Else if** (`{{ #ifelse=COND }}`).
 
 ## Ambiguities worth documenting (behaviour is correct, text is silent)
 

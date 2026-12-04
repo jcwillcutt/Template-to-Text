@@ -341,6 +341,16 @@ interface Frame {
   kids: Node[];
   elseInner: string | null;
   elseKids: Node[] | null;
+  // `{{ #ifelse=COND }}` branches of an `if` frame (see IfNode.elseIfs); `openInner` is the tag text, for echoing an
+  // unclosed block.
+  links?: { inner: string; params: string; kids: Node[] }[];
+}
+
+// Where the next piece of content of a frame goes: its else branch, else its latest `#ifelse` branch, else its body.
+function frameTarget(frame: Frame): Node[] {
+  if (frame.elseKids) return frame.elseKids;
+  if (frame.links && frame.links.length > 0) return frame.links[frame.links.length - 1].kids;
+  return frame.kids;
 }
 
 function segmentsKV(raw: string, from = 0): { key: string; value: string }[] {
@@ -425,6 +435,9 @@ function buildBlock(frame: Frame): Node {
   switch (fam) {
     case 'if': {
       const node: IfNode = { k: 'if', cond: parseCond(params), condText: params, then: kids, otherwise: frame.elseKids };
+      if (frame.links && frame.links.length > 0) {
+        node.elseIfs = frame.links.map((l) => ({ cond: parseCond(l.params), condText: l.params, then: l.kids }));
+      }
       return node;
     }
     case 'chop':
@@ -508,11 +521,11 @@ export function parseFull(text: string): Compiled {
   const stack: Frame[] = [];
   const target = (): Node[] => {
     const top = stack[stack.length - 1];
-    return top ? (top.elseKids ?? top.kids) : root;
+    return top ? frameTarget(top) : root;
   };
   const targetOf = (idx: number): Node[] => {
     const f = stack[idx - 1];
-    return f ? (f.elseKids ?? f.kids) : root;
+    return f ? frameTarget(f) : root;
   };
   // An opener that never found its closer: echo it as text and splice its content into the parent.
   const unwind = (idx: number): void => {
@@ -520,6 +533,10 @@ export function parseFull(text: string): Compiled {
     const into = targetOf(idx);
     pushNode(into, textNode('{{' + frame.openInner + '}}'));
     for (const n of frame.kids) pushNode(into, n);
+    for (const link of frame.links || []) {
+      pushNode(into, textNode('{{' + link.inner + '}}'));
+      for (const n of link.kids) pushNode(into, n);
+    }
     if (frame.elseKids) {
       pushNode(into, textNode('{{' + frame.elseInner + '}}'));
       for (const n of frame.elseKids) pushNode(into, n);
@@ -541,6 +558,18 @@ export function parseFull(text: string): Compiled {
         if (top && top.fam === 'if' && top.elseKids === null) {
           top.elseKids = [];
           top.elseInner = inner;
+        } else {
+          pushNode(target(), textNode('{{' + inner + '}}'));
+        }
+        continue;
+      }
+      // `{{ #ifelse=COND }}` inside an `#if`: "else if", repeatable any number of times before the optional `{{ #else }}`.
+      // Each one adds a branch to the open `if`; the one `{{ /if }}` closes the whole chain.
+      const ifelse = /^#ifelse=/.exec(head);
+      if (ifelse) {
+        const top = stack[stack.length - 1];
+        if (top && top.fam === 'if' && top.elseKids === null) {
+          (top.links = top.links || []).push({ inner, params: head.slice(ifelse[0].length), kids: [] });
         } else {
           pushNode(target(), textNode('{{' + inner + '}}'));
         }
@@ -586,8 +615,11 @@ export function parseFull(text: string): Compiled {
 // Tree utilities.
 function childSeqs(node: Node): Node[][] {
   switch (node.k) {
-    case 'if':
-      return node.otherwise ? [node.then, node.otherwise] : [node.then];
+    case 'if': {
+      const seqs = [node.then, ...(node.elseIfs || []).map((e) => e.then)];
+      if (node.otherwise) seqs.push(node.otherwise);
+      return seqs;
+    }
     case 'assign':
       return [node.value];
     case 'chop':
@@ -623,6 +655,7 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
     switch (node.k) {
       case 'if':
         node.then = flattenForeachInsideWhile(node.then, inWhile);
+        for (const e of node.elseIfs || []) e.then = flattenForeachInsideWhile(e.then, inWhile);
         if (node.otherwise) node.otherwise = flattenForeachInsideWhile(node.otherwise, inWhile);
         break;
       case 'assign':

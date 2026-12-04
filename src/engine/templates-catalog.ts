@@ -101,6 +101,9 @@ export const FOREACH_BLOCK =
 // to the number 0, i.e. FALSE) so the author can replace it with their own boolean expression.
 export const IF_BLOCK = '{{ #if={{ =0 }} }}\n{{ /if }}';
 
+// Snippet inserted by the "Else if" menu option: one more branch inside an open `{{ #if }}` block.
+export const IFELSE_BLOCK = '{{ #ifelse={{ =0 }} }}\n';
+
 // Snippet inserted by the "Chop block" menu option. Keeps the characters iterated over BEFORE the
 // condition first becomes true; `direction` picks which end the walk starts from and `j` is the
 // starting value of the step counter exposed as {{ j }} inside the condition.

@@ -99,6 +99,7 @@ Each is pinned in both directions in `tests/engine/differential.test.ts` ("inten
 | 12 | Unbalanced braces in a global | Spliced in as text: a stray `}}` closed the tag around it and left text like `{{/length}}>15 }}` in the output | The global is replaced by a visible marker (and the global/template editors warn while typing) | A global that relied on a deliberately unbalanced fragment (rare) must be balanced. |
 | 13 | Block tools inside conditions, equations and numeric tag options | Left as literal text (the comparison was always FALSE) | Evaluated | None: the old result was wrong. |
 | 14 | New functions `{{ #case=... }}` and `{{ #strip=... }}` | Not present (printed as text) | Case conversion and character removal; see the syntax guide section 9 | None: tags that did nothing before now do something. |
+| 15 | New `{{ #ifelse=COND }}` | Not present (printed as text) | Else-if branches inside an `#if`, any number, evaluated in order (stored flat, so a chain of 20,000 does not overflow the stack) | None. |
 
 ## Not done (and why)
 
