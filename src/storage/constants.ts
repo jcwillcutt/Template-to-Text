@@ -121,6 +121,7 @@ function parseFolders(rawValue: any): TemplateFolder[] {
         list.push({
           id: typeof item.id === 'string' && item.id ? item.id : generateFolderId(),
           name: item.name,
+          parentId: typeof item.parentId === 'string' && item.parentId ? item.parentId : null,
           pinned: item.pinned === true,
           pinnedAt: typeof item.pinnedAt === 'number' && Number.isFinite(item.pinnedAt) ? item.pinnedAt : null,
         });

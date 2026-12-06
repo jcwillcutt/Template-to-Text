@@ -16,7 +16,7 @@ Kept for later work. (The "needs testing in a live admin" list was reviewed and 
 - Metafield filter menu: list only defined product metafields (`metafieldDefinitions(ownerType: PRODUCT)`); picking one inserts `metafields.ns.key:` into the search box.
 - Inventory/scan mode (normal vs scanner search behaviour).
 - Shopify-style filter dropdown (collection, vendor, product type, tag, status, inventory): see `product-filters-feasibility.md`.
-- Nested folders (the folder-line indentation is already per nesting level).
+- **Done:** nested template folders (subfolders, Move folder, a line per level).
 - Product-page button that opens Template to Text with that product selected (needs a separate UI extension; deployment details still needed).
 - Make Download Settings shop-wide instead of per-device (extension storage may be per device).
 - The owner's "string pricing sheet" template: its text was never seen.

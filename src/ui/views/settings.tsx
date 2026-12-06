@@ -2,19 +2,9 @@
 // Moved verbatim out of the former single Extension component; `s` is the app state (see app-state.tsx).
 export function makeSettingsView(s: AppState, shared: SharedViews) {
   const {
-    primaryDomain,
-    historyLoading,
-    historyError,
-    historySearch,
-    setHistorySearch,
-    downloadMode,
-    singleFileAsZip,
-    backToMain,
-    openGlobalVarsPage,
-    chooseDownloadMode,
-    chooseSingleFileAsZip,
-    historyCombinedAll,
-    historyRowsFiltered,
+    primaryDomain, historyLoading, historyError, historySearch, setHistorySearch, downloadMode, singleFileAsZip,
+    backToMain, openGlobalVarsPage, chooseDownloadMode, chooseSingleFileAsZip, historyCombinedAll,
+    historyRowsFiltered
   } = s;
 
 

@@ -2,73 +2,18 @@
 // Moved verbatim out of the former single Extension component; `s` is the app state (see app-state.tsx).
 export function makeMainView(s: AppState, shared: SharedViews) {
   const {
-    productSearch,
-    appliedSearch,
-    searchNotice,
-    productsLoading,
-    productError,
-    noteObjects,
-    noteDraftText,
-    setNoteDraftText,
-    refreshing,
-    selectionsError,
-    templates,
-    templatesLoading,
-    templateError,
-    templateSearch,
-    setTemplateSearch,
-    templateSort,
-    setTemplateSort,
-    templateFolders,
-    folderModalId,
-    folderNameDraft,
-    setFolderNameDraft,
-    movingTemplateId,
-    pendingDeleteFolderId,
-    folderError,
-    setFolderError,
-    pinError,
-    deleteError,
-    deleting,
-    confirmedName,
-    download,
-    downloadProgress,
-    downloadError,
-    currentSelectionVariantCount,
-    selectedTemplates,
-    pendingDeleteTemplate,
-    displayedProducts,
-    runSearch,
-    clearSearch,
-    handleSearchInput,
-    refreshAll,
-    openNoteModal,
-    appendSearchToNote,
-    saveNoteEntry,
-    discardNoteDraft,
-    inStockDisplayedCount,
-    bulkActive,
-    toggleBulkSelect,
-    clearProductSelection,
-    clearTemplateSelection,
-    openNewTemplate,
-    openSettings,
-    openAddFolder,
-    folderNameTaken,
-    saveFolderName,
-    confirmDeleteFolder,
-    setTemplateInFolder,
-    setTemplateMain,
-    cancelDelete,
-    confirmDelete,
-    templateGroups,
-    storageLabel,
-    canDownload,
-    downloadBuildFailed,
-    preparingDownload,
-    onDownloadClick,
-    openSelectionView,
-    selectionMenuLabel,
+    folderModalParentId, movingFolderId, moveFolderTo, productSearch, appliedSearch, searchNotice, productsLoading,
+    productError, noteObjects, noteDraftText, setNoteDraftText, refreshing, selectionsError, templates,
+    templatesLoading, templateError, templateSearch, setTemplateSearch, templateSort, setTemplateSort,
+    templateFolders, folderModalId, folderNameDraft, setFolderNameDraft, movingTemplateId, pendingDeleteFolderId,
+    folderError, setFolderError, pinError, deleteError, deleting, confirmedName, download, downloadProgress,
+    downloadError, currentSelectionVariantCount, selectedTemplates, pendingDeleteTemplate, displayedProducts,
+    runSearch, clearSearch, handleSearchInput, refreshAll, openNoteModal, appendSearchToNote, saveNoteEntry,
+    discardNoteDraft, inStockDisplayedCount, bulkActive, toggleBulkSelect, clearProductSelection,
+    clearTemplateSelection, openNewTemplate, openSettings, openAddFolder, folderNameTaken, saveFolderName,
+    confirmDeleteFolder, setTemplateInFolder, setTemplateMain, cancelDelete, confirmDelete, templateGroups,
+    storageLabel, canDownload, downloadBuildFailed, preparingDownload, onDownloadClick, openSelectionView,
+    selectionMenuLabel
   } = s;
   const { renderTemplateRows, renderProductPager, renderProductRow } = shared;
 
@@ -286,7 +231,7 @@ export function makeMainView(s: AppState, shared: SharedViews) {
                   </s-button>
                   <s-menu id="template-add-menu" accessibilityLabel="Add">
                     <s-button onClick={openNewTemplate}>Add template</s-button>
-                    <s-button commandFor="folder-name-modal" command="--show" onClick={openAddFolder}>
+                    <s-button commandFor="folder-name-modal" command="--show" onClick={() => openAddFolder(null)}>
                       Add folder
                     </s-button>
                   </s-menu>
@@ -399,14 +344,20 @@ export function makeMainView(s: AppState, shared: SharedViews) {
         </s-section>
       </s-grid>
 
-      <s-modal id="folder-name-modal" heading={folderModalId ? 'Rename folder' : 'New folder'}>
+      <s-modal
+        id="folder-name-modal"
+        heading={folderModalId ? 'Rename folder' : folderModalParentId ? 'New subfolder' : 'New folder'}
+      >
         <s-stack gap="small">
+          {!folderModalId && folderModalParentId ? (
+            <s-text color="subdued">{`Inside "${folderPath(templateFolders, folderModalParentId)}"`}</s-text>
+          ) : null}
           <s-text-field
             label="Folder name"
             value={folderNameDraft}
             error={
               folderNameDraft.trim() !== '' && folderNameTaken(folderNameDraft)
-                ? 'A folder with that name already exists'
+                ? 'A folder with that name already exists here'
                 : undefined
             }
             onInput={(e: any) => setFolderNameDraft(e.currentTarget.value)}
@@ -455,12 +406,12 @@ export function makeMainView(s: AppState, shared: SharedViews) {
                 {templateFolders.length === 0 ? (
                   <s-text color="subdued">No folders yet. Use Add &gt; Add folder to create one.</s-text>
                 ) : (
-                  templateFolders.map((folder: TemplateFolder) => {
+                  foldersInTreeOrder(templateFolders).map(({ folder }) => {
                     const inFolder = managed ? isInFolder(managed, folder.id) : false;
                     return (
                       <s-checkbox
                         key={folder.id}
-                        label={folder.name}
+                        label={folderPath(templateFolders, folder.id)}
                         checked={inFolder}
                         onChange={(e: any) => {
                           // The checkbox reports the state it now has; an echo of the state we already have is ignored.
@@ -481,9 +432,47 @@ export function makeMainView(s: AppState, shared: SharedViews) {
         </s-button>
       </s-modal>
 
+      <s-modal id="move-folder-modal" heading="Move folder">
+        <s-stack gap="small">
+          <s-text color="subdued">
+            {movingFolderId
+              ? `Choose where "${folderPath(templateFolders, movingFolderId)}" goes. Everything inside it moves with it.`
+              : ''}
+          </s-text>
+          {(() => {
+            if (!movingFolderId) return null;
+            const parentNow = folderParents(templateFolders).get(movingFolderId) ?? null;
+            const below = folderSubtreeIds(templateFolders, movingFolderId);
+            // One choice at a time: ticking a place moves the folder there; unticking the current place does nothing.
+            const choose = (parentId: string | null) => (e: any) => {
+              if (!Boolean(e.currentTarget.checked) || parentId === parentNow) return;
+              moveFolderTo(movingFolderId, parentId);
+            };
+            return (
+              <s-stack gap="small">
+                <s-checkbox label="Top level" checked={parentNow === null} onChange={choose(null)} />
+                {foldersInTreeOrder(templateFolders)
+                  .filter(({ folder }) => !below.has(folder.id))
+                  .map(({ folder }) => (
+                    <s-checkbox
+                      key={folder.id}
+                      label={folderPath(templateFolders, folder.id)}
+                      checked={parentNow === folder.id}
+                      onChange={choose(folder.id)}
+                    />
+                  ))}
+              </s-stack>
+            );
+          })()}
+        </s-stack>
+        <s-button slot="primary-action" variant="primary" commandFor="move-folder-modal" command="--hide">
+          Done
+        </s-button>
+      </s-modal>
+
       <s-modal id="delete-folder-modal" heading="Delete folder?">
         <s-text>
-          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates move back to the main list; none are deleted.`}
+          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates leave the folder (back to the main list if it was their only folder) and its subfolders move up a level; no template is deleted.`}
         </s-text>
         <s-button
           slot="primary-action"

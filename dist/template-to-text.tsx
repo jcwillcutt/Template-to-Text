@@ -41,6 +41,7 @@ type FileBreak = 'selection' | 'object' | 'product' | 'note' | 'variant';
 interface TemplateFolder {
   id: string;
   name: string;
+  parentId?: string | null;
   pinned?: boolean;
   pinnedAt?: number | null;
 }
@@ -166,6 +167,7 @@ function parseFolders(rawValue: any): TemplateFolder[] {
         list.push({
           id: typeof item.id === 'string' && item.id ? item.id : generateFolderId(),
           name: item.name,
+          parentId: typeof item.parentId === 'string' && item.parentId ? item.parentId : null,
           pinned: item.pinned === true,
           pinnedAt: typeof item.pinnedAt === 'number' && Number.isFinite(item.pinnedAt) ? item.pinnedAt : null,
         });
@@ -4062,7 +4064,77 @@ function withMain(t: TemplateData, on: boolean): TemplateData {
 type TemplateSortMode = 'new-old' | 'old-new' | 'a-z' | 'z-a';
 type TemplateListItem =
   | { kind: 'template'; tpl: TemplateData }
-  | { kind: 'folder'; folder: TemplateFolder; list: TemplateData[] };
+  | { kind: 'folder'; folder: TemplateFolder; list: TemplateData[]; children: TemplateListItem[]; path?: string };
+function folderParents(folders: TemplateFolder[]): Map<string, string | null> {
+  const ids = new Set(folders.map((f) => f.id));
+  const raw = new Map<string, string | null>();
+  for (const f of folders) raw.set(f.id, f.parentId && ids.has(f.parentId) && f.parentId !== f.id ? f.parentId : null);
+  const out = new Map<string, string | null>();
+  for (const f of folders) {
+    const seen = new Set<string>([f.id]);
+    let cur = raw.get(f.id) ?? null;
+    let loop = false;
+    while (cur !== null) {
+      if (seen.has(cur)) {
+        loop = true;
+        break;
+      }
+      seen.add(cur);
+      cur = raw.get(cur) ?? null;
+    }
+    out.set(f.id, loop ? null : raw.get(f.id) ?? null);
+  }
+  return out;
+}
+function folderSubtreeIds(folders: TemplateFolder[], folderId: string): Set<string> {
+  const parents = folderParents(folders);
+  const out = new Set<string>([folderId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of folders) {
+      const p = parents.get(f.id);
+      if (p && out.has(p) && !out.has(f.id)) {
+        out.add(f.id);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+function folderPath(folders: TemplateFolder[], folderId: string): string {
+  const parents = folderParents(folders);
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const names: string[] = [];
+  let cur: string | null = folderId;
+  while (cur !== null && byId.has(cur)) {
+    names.unshift((byId.get(cur) as TemplateFolder).name);
+    cur = parents.get(cur) ?? null;
+  }
+  return names.join(' / ');
+}
+function foldersInTreeOrder(folders: TemplateFolder[]): { folder: TemplateFolder; depth: number }[] {
+  const parents = folderParents(folders);
+  const out: { folder: TemplateFolder; depth: number }[] = [];
+  const visit = (parentId: string | null, depth: number): void => {
+    for (const f of folders) {
+      if ((parents.get(f.id) ?? null) !== parentId) continue;
+      out.push({ folder: f, depth });
+      visit(f.id, depth + 1);
+    }
+  };
+  visit(null, 0);
+  return out;
+}
+function withoutFolderKeepingSubfolders(folders: TemplateFolder[], folderId: string): TemplateFolder[] {
+  const parent = folderParents(folders).get(folderId) ?? null;
+  return folders
+    .filter((f) => f.id !== folderId)
+    .map((f) => (f.parentId === folderId ? { ...f, parentId: parent } : f));
+}
+function canMoveFolder(folders: TemplateFolder[], folderId: string, parentId: string | null): boolean {
+  return parentId === null || !folderSubtreeIds(folders, folderId).has(parentId);
+}
 function orderTemplateList(
   templates: TemplateData[],
   folders: TemplateFolder[],
@@ -4091,11 +4163,11 @@ function orderTemplateList(
     };
     const folderItems: TemplateListItem[] = [];
     const shown = new Set<string>();
-    for (const folder of folders) {
+    for (const { folder } of foldersInTreeOrder(folders)) {
       const nameHit = folder.name.toLowerCase().includes(term);
       const list = members(folder, nameHit ? templates : matched);
       if (!nameHit && list.length === 0) continue;
-      folderItems.push({ kind: 'folder', folder, list });
+      folderItems.push({ kind: 'folder', folder, list, children: [], path: folderPath(folders, folder.id) });
       for (const t of list) shown.add(t.id);
     }
     const rest = matched.filter((t) => !shown.has(t.id) && isInMainList(t, folders));
@@ -4104,20 +4176,31 @@ function orderTemplateList(
   const byPinTime = (a: { pinnedAt?: number | null }, b: { pinnedAt?: number | null }): number =>
     (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
   const rootTemplates = matched.filter((t) => isInMainList(t, folders));
+  const parents = folderParents(folders);
+  const subfolders = (parentId: string | null): TemplateFolder[] => {
+    const kids = folders.filter((f) => (parents.get(f.id) ?? null) === parentId);
+    return [...kids.filter((f) => f.pinned === true).sort(byPinTime), ...kids.filter((f) => f.pinned !== true)];
+  };
   const folderItem = (folder: TemplateFolder): TemplateListItem => {
     const members = matched.filter((t) => isInFolder(t, folder.id));
     const pinned = members.filter((t) => t.pinned === true).sort(byPinTime);
-    return { kind: 'folder', folder, list: [...pinned, ...applySelectedSort(members.filter((t) => t.pinned !== true))] };
+    return {
+      kind: 'folder',
+      folder,
+      list: [...pinned, ...applySelectedSort(members.filter((t) => t.pinned !== true))],
+      children: subfolders(folder.id).map(folderItem),
+    };
   };
+  const topFolders = folders.filter((f) => (parents.get(f.id) ?? null) === null);
   const pinnedItems: { at: number | null | undefined; item: TemplateListItem }[] = [
     ...rootTemplates
       .filter((t) => t.pinned === true)
       .map((tpl) => ({ at: tpl.pinnedAt, item: { kind: 'template', tpl } as TemplateListItem })),
-    ...folders.filter((f) => f.pinned === true).map((f) => ({ at: f.pinnedAt, item: folderItem(f) })),
+    ...topFolders.filter((f) => f.pinned === true).map((f) => ({ at: f.pinnedAt, item: folderItem(f) })),
   ].sort((a, b) => byPinTime({ pinnedAt: a.at }, { pinnedAt: b.at }));
   return [
     ...pinnedItems.map((p) => p.item),
-    ...folders.filter((f) => f.pinned !== true).map(folderItem),
+    ...topFolders.filter((f) => f.pinned !== true).map(folderItem),
     ...asTemplates(applySelectedSort(rootTemplates.filter((t) => t.pinned !== true))),
   ];
 }
@@ -4969,6 +5052,8 @@ function useAppState() {
   const [templateFolders, setTemplateFolders] = useState<TemplateFolder[]>([]);
   const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([]);
   const [folderModalId, setFolderModalId] = useState<string | null>(null);
+  const [folderModalParentId, setFolderModalParentId] = useState<string | null>(null);
+  const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [folderNameDraft, setFolderNameDraft] = useState<string>('');
   const [movingTemplateId, setMovingTemplateId] = useState<string | null>(null);
   const [pendingDeleteFolderId, setPendingDeleteFolderId] = useState<string | null>(null);
@@ -6036,20 +6121,27 @@ function useAppState() {
       prev.includes(folderId) ? prev.filter((id: string) => id !== folderId) : [...prev, folderId],
     );
   };
-  const openAddFolder = (): void => {
+  const openAddFolder = (parentId: string | null): void => {
     setFolderModalId(null);
+    setFolderModalParentId(parentId);
     setFolderNameDraft('');
     setFolderError(null);
   };
   const openRenameFolder = (folder: TemplateFolder): void => {
     setFolderModalId(folder.id);
+    setFolderModalParentId(folderParents(templateFolders).get(folder.id) ?? null);
     setFolderNameDraft(folder.name);
     setFolderError(null);
   };
-  const folderNameTaken = (name: string): boolean =>
-    templateFolders.some(
-      (f: TemplateFolder) => f.id !== folderModalId && f.name.trim().toLowerCase() === name.trim().toLowerCase(),
+  const folderNameTaken = (name: string): boolean => {
+    const parents = folderParents(templateFolders);
+    return templateFolders.some(
+      (f: TemplateFolder) =>
+        f.id !== folderModalId &&
+        (parents.get(f.id) ?? null) === folderModalParentId &&
+        f.name.trim().toLowerCase() === name.trim().toLowerCase(),
     );
+  };
   const saveFolderName = async (): Promise<void> => {
     const name = folderNameDraft.trim();
     if (name === '' || folderNameTaken(name)) return;
@@ -6061,9 +6153,16 @@ function useAppState() {
       );
       return;
     }
-    const folder: TemplateFolder = { id: generateFolderId(), name };
+    const folder: TemplateFolder = { id: generateFolderId(), name, parentId: folderModalParentId };
     const written = await mutateFolders((current) => [...current, folder], setFolderError);
-    if (written) setExpandedFolderIds((prev: string[]) => [...prev, folder.id]);
+    if (written) {
+      const parentId = folderModalParentId;
+      setExpandedFolderIds((prev: string[]) => [
+        ...prev.filter((id: string) => id !== folder.id && id !== parentId),
+        ...(parentId ? [parentId] : []),
+        folder.id,
+      ]);
+    }
   };
   const confirmDeleteFolder = async (): Promise<void> => {
     const folderId = pendingDeleteFolderId;
@@ -6076,7 +6175,18 @@ function useAppState() {
     );
     if (!nextList) return;
     setTemplates(nextList);
-    await mutateFolders((current) => current.filter((f) => f.id !== folderId), setFolderError);
+    await mutateFolders((current) => withoutFolderKeepingSubfolders(current, folderId), setFolderError);
+  };
+  const moveFolderTo = async (folderId: string, parentId: string | null): Promise<void> => {
+    setFolderError(null);
+    const written = await mutateFolders(
+      (current) =>
+        canMoveFolder(current, folderId, parentId)
+          ? current.map((f) => (f.id === folderId ? { ...f, parentId } : f))
+          : current,
+      setFolderError,
+    );
+    if (written && parentId) setExpandedFolderIds((prev: string[]) => (prev.includes(parentId) ? prev : [...prev, parentId]));
   };
   const setTemplateInFolder = async (templateId: string, folderId: string, inFolder: boolean): Promise<void> => {
     setFolderError(null);
@@ -6969,365 +7079,77 @@ function useAppState() {
     );
   }, [historyCombinedAll, historySearch]);
   return {
-    view,
-    setView,
-    shopIdRef,
-    primaryDomain,
-    setPrimaryDomain,
-    products,
-    setProducts,
-    productSearch,
-    setProductSearch,
-    appliedSearch,
-    setAppliedSearch,
-    searchTimerRef,
-    searchNotice,
-    setSearchNotice,
-    productPageInfo,
-    setProductPageInfo,
-    productsLoading,
-    setProductsLoading,
-    productError,
-    setProductError,
-    selectedProducts,
-    setSelectedProducts,
-    productNotes,
-    setProductNotes,
-    selectedVariantIds,
-    setSelectedVariantIds,
-    currentSelectionOrderCounter,
-    currentSelectionOrderIndex,
-    setCurrentSelectionOrderIndex,
-    nextSelectionOrderIndex,
-    bulkMode,
-    setBulkMode,
-    allLoadedProducts,
-    setAllLoadedProducts,
-    selectionEntries,
-    setSelectionEntries,
-    selectionNotes,
-    setSelectionNotes,
-    selectionSlotOrderIndex,
-    setSelectionSlotOrderIndex,
-    noteObjects,
-    setNoteObjects,
-    selectionNoteDraft,
-    setSelectionNoteDraft,
-    checkedSelectionProducts,
-    setCheckedSelectionProducts,
-    checkedSelectionNotes,
-    setCheckedSelectionNotes,
-    noteDraftText,
-    setNoteDraftText,
-    refreshing,
-    setRefreshing,
-    selectionSubtitles,
-    setSelectionSubtitles,
-    subtitleDraft,
-    setSubtitleDraft,
-    subtitleBaseline,
-    setSubtitleBaseline,
-    selectionsError,
-    setSelectionsError,
-    historyEntries,
-    setHistoryEntries,
-    historyProducts,
-    setHistoryProducts,
-    historyLoading,
-    setHistoryLoading,
-    historyError,
-    setHistoryError,
-    historySearch,
-    setHistorySearch,
-    globalVars,
-    setGlobalVars,
-    globalVarSearch,
-    setGlobalVarSearch,
-    globalVarError,
-    setGlobalVarError,
-    editingGlobalVarId,
-    setEditingGlobalVarId,
-    globalVarTitleDraft,
-    setGlobalVarTitleDraft,
-    globalVarBodyDraft,
-    setGlobalVarBodyDraft,
-    globalVarTitleError,
-    setGlobalVarTitleError,
-    globalVarSaving,
-    setGlobalVarSaving,
-    selectionSlot,
-    setSelectionSlot,
-    selectionDraft,
-    setSelectionDraft,
-    selectionViewOrderIndex,
-    setSelectionViewOrderIndex,
-    selectionBaseline,
-    setSelectionBaseline,
-    selectionSearch,
-    setSelectionSearch,
-    selectionLoading,
-    setSelectionLoading,
-    selectionError,
-    setSelectionError,
-    selectionSaving,
-    setSelectionSaving,
-    selectionMissing,
-    setSelectionMissing,
-    loadedProductsRef,
-    productRequestRef,
-    templates,
-    setTemplates,
-    templatesLoading,
-    setTemplatesLoading,
-    templateError,
-    setTemplateError,
-    templateSearch,
-    setTemplateSearch,
-    templateSort,
-    setTemplateSort,
-    templateFolders,
-    setTemplateFolders,
-    expandedFolderIds,
-    setExpandedFolderIds,
-    folderModalId,
-    setFolderModalId,
-    folderNameDraft,
-    setFolderNameDraft,
-    movingTemplateId,
-    setMovingTemplateId,
-    pendingDeleteFolderId,
-    setPendingDeleteFolderId,
-    folderError,
-    setFolderError,
-    selectedTemplateIds,
-    setSelectedTemplateIds,
-    downloadMode,
-    setDownloadMode,
-    singleFileAsZip,
-    setSingleFileAsZip,
-    reorderMode,
-    setReorderMode,
-    lastTemplateClickRef,
-    templateWasSelectedRef,
-    pendingDeleteId,
-    setPendingDeleteId,
-    pinError,
-    setPinError,
-    pinningId,
-    setPinningId,
-    deleteError,
-    setDeleteError,
-    deleting,
-    setDeleting,
-    editingTemplate,
-    setEditingTemplate,
-    editorTitle,
-    setEditorTitle,
-    editorBody,
-    setEditorBody,
-    editorExtension,
-    setEditorExtension,
-    editorFileBreak,
-    setEditorFileBreak,
-    editorMergeCondition,
-    setEditorMergeCondition,
-    editorTitleError,
-    setEditorTitleError,
-    editorFileBreakError,
-    setEditorFileBreakError,
-    editorError,
-    setEditorError,
-    saving,
-    setSaving,
-    INSERT_PLACEHOLDER,
-    originalEditorRef,
-    confirmedName,
-    setConfirmedName,
-    download,
-    setDownload,
-    downloadProgress,
-    setDownloadProgress,
-    downloadFailed,
-    setDownloadFailed,
-    downloadError,
-    setDownloadError,
-    downloadBuildRef,
-    pendingDownloadTouchesRef,
-    previewIndex,
-    setPreviewIndex,
-    selectedProductList,
-    currentSelectionVariantCount,
-    selectedTemplates,
-    pendingDeleteTemplate,
-    editorUnknownFunctions,
-    globalUnknownFunctions,
-    globalBodiesByTitle,
-    displayedProducts,
-    readTemplatesFromShop,
-    ensureShopId,
-    writeTemplates,
-    mutateTemplateList,
-    mutateFolders,
-    mutateHistory,
-    mutateGlobalVars,
-    rememberProducts,
-    fetchProducts,
-    fetchTemplates,
-    loadSelections,
-    viewStateLoaded,
-    setViewStateLoaded,
-    applySearchNow,
-    runSearch,
-    clearSearch,
-    handleSearchInput,
-    handleNextProducts,
-    handlePrevProducts,
-    refreshSelectedProductData,
-    refreshAll,
-    openNoteModal,
-    appendSearchToNote,
-    saveNoteEntry,
-    discardNoteDraft,
-    toggleProduct,
-    setProductNote,
-    toggleVariantChecked,
-    bulkTargets,
-    inStockDisplayedCount,
-    bulkActive,
-    setProductsSelected,
-    toggleBulkSelect,
-    clearProductSelection,
-    clearTemplateSelection,
-    openNewTemplate,
-    rowDomId,
-    handleTemplateRowClick,
-    openEditTemplate,
-    insertVariable,
-    insertIntoGlobalBody,
-    refreshTemplatesAndProducts,
-    backToMain,
-    openSettings,
-    openGlobalVarsPage,
-    backFromGlobalVars,
-    openGlobalVarModal,
-    clearGlobalVarDraft,
-    saveGlobalVarEntry,
-    deleteGlobalVar,
-    moveGlobalVar,
-    globalVarsFiltered,
-    isNewGlobalVar,
-    hasUnsavedChanges,
-    confirmLeave,
-    saveTemplate,
-    lastFolderClickRef,
-    handleFolderClick,
-    chooseDownloadMode,
-    chooseSingleFileAsZip,
-    toggleFolderOpen,
-    openAddFolder,
-    openRenameFolder,
-    folderNameTaken,
-    saveFolderName,
-    confirmDeleteFolder,
-    setTemplateInFolder,
-    setTemplateMain,
-    toggleFolderPin,
-    addSelectedToFolder,
-    removeSelectedFromFolder,
-    copyTemplate,
-    togglePin,
-    openDeleteModal,
-    cancelDelete,
-    confirmDelete,
-    templateGroups,
-    metafieldTokens,
-    storageLabel,
-    emptySelectionDownloadable,
-    canDownload,
-    downloadBuildFailed,
-    preparingDownload,
-    onDownloadClick,
-    previewEmptySelectionDownloadable,
-    previewOpen,
-    setPreviewOpen,
-    preview,
-    setPreview,
-    previewFreshRef,
-    previewPage,
-    canPreview,
-    openPreview,
-    showPreviousPreviewFile,
-    showNextPreviewFile,
-    loadProductsByIds,
-    openSelectionView,
-    refreshSelectionView,
-    selectionDraftSignature,
-    setSelectionDraftNoteContent,
-    isPublicSelection,
-    checkedDraftProducts,
-    checkedDraftNotes,
-    checkedItemCount,
-    allSelectionItemsChecked,
-    setSelectionProductChecked,
-    setSelectionNoteChecked,
-    toggleSelectAllInSelection,
-    hasSelectionUnsavedChanges,
-    setSelectionDraftNote,
-    addMainSelectionToDraft,
-    clearCheckedFromSelectionDraft,
-    selectionSubtitleFor,
-    selectionMenuLabel,
-    moveSelectionRow,
-    loadSelectionIntoCurrent,
-    saveSelectionDraft,
-    backFromSelection,
-    saveSelectionDraftAndLeave,
-    selectionCombinedAll,
-    selectionRowsFiltered,
-    setSelectionDraftVariant,
-    historyLogNotes,
-    historyNoteById,
-    historyProductsWithNotes,
-    historyOrderIndex,
-    historyCombinedAll,
-    historyRowsFiltered,
+    view, setView, shopIdRef, primaryDomain, setPrimaryDomain, products, setProducts, productSearch,
+    setProductSearch, appliedSearch, setAppliedSearch, searchTimerRef, searchNotice, setSearchNotice,
+    productPageInfo, setProductPageInfo, productsLoading, setProductsLoading, productError, setProductError,
+    selectedProducts, setSelectedProducts, productNotes, setProductNotes, selectedVariantIds,
+    setSelectedVariantIds, currentSelectionOrderCounter, currentSelectionOrderIndex, setCurrentSelectionOrderIndex,
+    nextSelectionOrderIndex, bulkMode, setBulkMode, allLoadedProducts, setAllLoadedProducts, selectionEntries,
+    setSelectionEntries, selectionNotes, setSelectionNotes, selectionSlotOrderIndex, setSelectionSlotOrderIndex,
+    noteObjects, setNoteObjects, selectionNoteDraft, setSelectionNoteDraft, checkedSelectionProducts,
+    setCheckedSelectionProducts, checkedSelectionNotes, setCheckedSelectionNotes, noteDraftText, setNoteDraftText,
+    refreshing, setRefreshing, selectionSubtitles, setSelectionSubtitles, subtitleDraft, setSubtitleDraft,
+    subtitleBaseline, setSubtitleBaseline, selectionsError, setSelectionsError, historyEntries, setHistoryEntries,
+    historyProducts, setHistoryProducts, historyLoading, setHistoryLoading, historyError, setHistoryError,
+    historySearch, setHistorySearch, globalVars, setGlobalVars, globalVarSearch, setGlobalVarSearch,
+    globalVarError, setGlobalVarError, editingGlobalVarId, setEditingGlobalVarId, globalVarTitleDraft,
+    setGlobalVarTitleDraft, globalVarBodyDraft, setGlobalVarBodyDraft, globalVarTitleError, setGlobalVarTitleError,
+    globalVarSaving, setGlobalVarSaving, selectionSlot, setSelectionSlot, selectionDraft, setSelectionDraft,
+    selectionViewOrderIndex, setSelectionViewOrderIndex, selectionBaseline, setSelectionBaseline, selectionSearch,
+    setSelectionSearch, selectionLoading, setSelectionLoading, selectionError, setSelectionError, selectionSaving,
+    setSelectionSaving, selectionMissing, setSelectionMissing, loadedProductsRef, productRequestRef, templates,
+    setTemplates, templatesLoading, setTemplatesLoading, templateError, setTemplateError, templateSearch,
+    setTemplateSearch, templateSort, setTemplateSort, templateFolders, setTemplateFolders, expandedFolderIds,
+    setExpandedFolderIds, folderModalId, folderModalParentId, movingFolderId, setMovingFolderId, setFolderModalId,
+    folderNameDraft, setFolderNameDraft, movingTemplateId, setMovingTemplateId, pendingDeleteFolderId,
+    setPendingDeleteFolderId, folderError, setFolderError, selectedTemplateIds, setSelectedTemplateIds,
+    downloadMode, setDownloadMode, singleFileAsZip, setSingleFileAsZip, reorderMode, setReorderMode,
+    lastTemplateClickRef, templateWasSelectedRef, pendingDeleteId, setPendingDeleteId, pinError, setPinError,
+    pinningId, setPinningId, deleteError, setDeleteError, deleting, setDeleting, editingTemplate,
+    setEditingTemplate, editorTitle, setEditorTitle, editorBody, setEditorBody, editorExtension,
+    setEditorExtension, editorFileBreak, setEditorFileBreak, editorMergeCondition, setEditorMergeCondition,
+    editorTitleError, setEditorTitleError, editorFileBreakError, setEditorFileBreakError, editorError,
+    setEditorError, saving, setSaving, INSERT_PLACEHOLDER, originalEditorRef, confirmedName, setConfirmedName,
+    download, setDownload, downloadProgress, setDownloadProgress, downloadFailed, setDownloadFailed, downloadError,
+    setDownloadError, downloadBuildRef, pendingDownloadTouchesRef, previewIndex, setPreviewIndex,
+    selectedProductList, currentSelectionVariantCount, selectedTemplates, pendingDeleteTemplate,
+    editorUnknownFunctions, globalUnknownFunctions, globalBodiesByTitle, displayedProducts, readTemplatesFromShop,
+    ensureShopId, writeTemplates, mutateTemplateList, mutateFolders, mutateHistory, mutateGlobalVars,
+    rememberProducts, fetchProducts, fetchTemplates, loadSelections, viewStateLoaded, setViewStateLoaded,
+    applySearchNow, runSearch, clearSearch, handleSearchInput, handleNextProducts, handlePrevProducts,
+    refreshSelectedProductData, refreshAll, openNoteModal, appendSearchToNote, saveNoteEntry, discardNoteDraft,
+    toggleProduct, setProductNote, toggleVariantChecked, bulkTargets, inStockDisplayedCount, bulkActive,
+    setProductsSelected, toggleBulkSelect, clearProductSelection, clearTemplateSelection, openNewTemplate,
+    rowDomId, handleTemplateRowClick, openEditTemplate, insertVariable, insertIntoGlobalBody,
+    refreshTemplatesAndProducts, backToMain, openSettings, openGlobalVarsPage, backFromGlobalVars,
+    openGlobalVarModal, clearGlobalVarDraft, saveGlobalVarEntry, deleteGlobalVar, moveGlobalVar,
+    globalVarsFiltered, isNewGlobalVar, hasUnsavedChanges, confirmLeave, saveTemplate, lastFolderClickRef,
+    handleFolderClick, chooseDownloadMode, chooseSingleFileAsZip, toggleFolderOpen, openAddFolder,
+    openRenameFolder, folderNameTaken, saveFolderName, confirmDeleteFolder, moveFolderTo, setTemplateInFolder,
+    setTemplateMain, toggleFolderPin, addSelectedToFolder, removeSelectedFromFolder, copyTemplate, togglePin,
+    openDeleteModal, cancelDelete, confirmDelete, templateGroups, metafieldTokens, storageLabel,
+    emptySelectionDownloadable, canDownload, downloadBuildFailed, preparingDownload, onDownloadClick,
+    previewEmptySelectionDownloadable, previewOpen, setPreviewOpen, preview, setPreview, previewFreshRef,
+    previewPage, canPreview, openPreview, showPreviousPreviewFile, showNextPreviewFile, loadProductsByIds,
+    openSelectionView, refreshSelectionView, selectionDraftSignature, setSelectionDraftNoteContent,
+    isPublicSelection, checkedDraftProducts, checkedDraftNotes, checkedItemCount, allSelectionItemsChecked,
+    setSelectionProductChecked, setSelectionNoteChecked, toggleSelectAllInSelection, hasSelectionUnsavedChanges,
+    setSelectionDraftNote, addMainSelectionToDraft, clearCheckedFromSelectionDraft, selectionSubtitleFor,
+    selectionMenuLabel, moveSelectionRow, loadSelectionIntoCurrent, saveSelectionDraft, backFromSelection,
+    saveSelectionDraftAndLeave, selectionCombinedAll, selectionRowsFiltered, setSelectionDraftVariant,
+    historyLogNotes, historyNoteById, historyProductsWithNotes, historyOrderIndex, historyCombinedAll,
+    historyRowsFiltered
   };
 }
 type AppState = ReturnType<typeof useAppState>;
 function makeSharedViews(s: AppState) {
   const {
-    primaryDomain,
-    productSearch,
-    productPageInfo,
-    selectedProducts,
-    productNotes,
-    selectedVariantIds,
-    globalVars,
-    templateSearch,
-    expandedFolderIds,
-    setMovingTemplateId,
-    setPendingDeleteFolderId,
-    selectedTemplateIds,
-    pinningId,
-    INSERT_PLACEHOLDER,
-    handleNextProducts,
-    handlePrevProducts,
-    toggleProduct,
-    setProductNote,
-    toggleVariantChecked,
-    rowDomId,
-    handleTemplateRowClick,
-    openEditTemplate,
-    handleFolderClick,
-    openRenameFolder,
-    toggleFolderPin,
-    addSelectedToFolder,
-    removeSelectedFromFolder,
-    copyTemplate,
-    togglePin,
-    openDeleteModal,
-    templateGroups,
-    metafieldTokens,
+    openAddFolder, setMovingFolderId, primaryDomain, productSearch, productPageInfo, selectedProducts,
+    productNotes, selectedVariantIds, globalVars, templateSearch, expandedFolderIds, setMovingTemplateId,
+    setPendingDeleteFolderId, selectedTemplateIds, pinningId, INSERT_PLACEHOLDER, handleNextProducts,
+    handlePrevProducts, toggleProduct, setProductNote, toggleVariantChecked, rowDomId, handleTemplateRowClick,
+    openEditTemplate, handleFolderClick, openRenameFolder, toggleFolderPin, addSelectedToFolder,
+    removeSelectedFromFolder, copyTemplate, togglePin, openDeleteModal, templateGroups, metafieldTokens
   } = s;
   const renderInsertButtons = (prefix: string) => (
             <s-stack direction="inline" gap="small" alignItems="center">
@@ -7638,17 +7460,20 @@ function makeSharedViews(s: AppState) {
                     </s-table-row>
     );
   };
-  const renderFolderRow = (folder: TemplateFolder, open: boolean) => {
+  const renderFolderRow = (folder: TemplateFolder, open: boolean, depth: number, path?: string) => {
     const toggleId = rowDomId('folder-toggle', folder.id);
     return (
                     <s-table-row key={`folder-${folder.id}`} clickDelegate={toggleId}>
                       <s-table-cell>
-                        <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
-                          <s-stack direction="inline" gap="small" alignItems="center">
-                            <s-heading>{open ? '▼' : '▶'}</s-heading>
-                            <s-heading>{folder.name}</s-heading>
-                          </s-stack>
-                        </s-clickable>
+                        {withFolderLines(
+                          depth,
+                          <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
+                            <s-stack direction="inline" gap="small" alignItems="center">
+                              <s-heading>{open ? '▼' : '▶'}</s-heading>
+                              <s-heading>{path || folder.name}</s-heading>
+                            </s-stack>
+                          </s-clickable>,
+                        )}
                       </s-table-cell>
                       <s-table-cell>
                         <s-button
@@ -7679,6 +7504,20 @@ function makeSharedViews(s: AppState) {
                           <s-button
                             commandFor="folder-name-modal"
                             command="--show"
+                            onClick={() => openAddFolder(folder.id)}
+                          >
+                            Add subfolder
+                          </s-button>
+                          <s-button
+                            commandFor="move-folder-modal"
+                            command="--show"
+                            onClick={() => setMovingFolderId(folder.id)}
+                          >
+                            Move folder
+                          </s-button>
+                          <s-button
+                            commandFor="folder-name-modal"
+                            command="--show"
                             onClick={() => openRenameFolder(folder)}
                           >
                             Rename folder
@@ -7700,21 +7539,25 @@ function makeSharedViews(s: AppState) {
     const rows: any[] = [];
     const ids: string[] = [];
     const searching = templateSearch.trim() !== '';
+    const addFolder = (item: TemplateListItem, depth: number): void => {
+      if (item.kind !== 'folder') return;
+      const open = searching || expandedFolderIds.includes(item.folder.id);
+      rows.push(renderFolderRow(item.folder, open, depth, item.path));
+      ids.push(`folder-${item.folder.id}-${depth}-${open ? 'open' : 'closed'}`);
+      if (!open) return;
+      for (const child of item.children) addFolder(child, depth + 1);
+      for (const tpl of item.list) {
+        rows.push(renderTemplateRow(tpl, depth + 1, item.folder.id));
+        ids.push(`${item.folder.id}-${tpl.id}`);
+      }
+    };
     for (const item of templateGroups.items) {
       if (item.kind === 'template') {
         rows.push(renderTemplateRow(item.tpl, 0, 'main'));
         ids.push(`main-${item.tpl.id}`);
         continue;
       }
-      const open = searching || expandedFolderIds.includes(item.folder.id);
-      rows.push(renderFolderRow(item.folder, open));
-      ids.push(`folder-${item.folder.id}-${open ? 'open' : 'closed'}`);
-      if (open) {
-        for (const tpl of item.list) {
-          rows.push(renderTemplateRow(tpl, 1, item.folder.id));
-          ids.push(`${item.folder.id}-${tpl.id}`);
-        }
-      }
+      addFolder(item, 0);
     }
     return { rows, signature: ids.join('|') };
   };
@@ -7723,41 +7566,12 @@ function makeSharedViews(s: AppState) {
 type SharedViews = ReturnType<typeof makeSharedViews>;
 function makeEditorView(s: AppState, shared: SharedViews) {
   const {
-    deleteError,
-    deleting,
-    editingTemplate,
-    editorTitle,
-    setEditorTitle,
-    editorBody,
-    setEditorBody,
-    editorExtension,
-    setEditorExtension,
-    editorFileBreak,
-    setEditorFileBreak,
-    editorMergeCondition,
-    setEditorMergeCondition,
-    editorTitleError,
-    editorFileBreakError,
-    setEditorFileBreakError,
-    editorError,
-    saving,
-    pendingDeleteTemplate,
-    editorUnknownFunctions,
-    insertVariable,
-    backToMain,
-    hasUnsavedChanges,
-    confirmLeave,
-    saveTemplate,
-    openDeleteModal,
-    cancelDelete,
-    confirmDelete,
-    setPreviewOpen,
-    preview,
-    previewPage,
-    canPreview,
-    openPreview,
-    showPreviousPreviewFile,
-    showNextPreviewFile,
+    deleteError, deleting, editingTemplate, editorTitle, setEditorTitle, editorBody, setEditorBody,
+    editorExtension, setEditorExtension, editorFileBreak, setEditorFileBreak, editorMergeCondition,
+    setEditorMergeCondition, editorTitleError, editorFileBreakError, setEditorFileBreakError, editorError, saving,
+    pendingDeleteTemplate, editorUnknownFunctions, insertVariable, backToMain, hasUnsavedChanges, confirmLeave,
+    saveTemplate, openDeleteModal, cancelDelete, confirmDelete, setPreviewOpen, preview, previewPage, canPreview,
+    openPreview, showPreviousPreviewFile, showNextPreviewFile
   } = s;
   const { renderInsertButtons, renderInsertMenus } = shared;
   const renderEditorView = () => (
@@ -8022,44 +7836,14 @@ function makeEditorView(s: AppState, shared: SharedViews) {
 }
 function makeSelectionView(s: AppState, shared: SharedViews) {
   const {
-    primaryDomain,
-    noteObjects,
-    selectionNoteDraft,
-    checkedSelectionProducts,
-    checkedSelectionNotes,
-    subtitleDraft,
-    setSubtitleDraft,
-    selectionSlot,
-    selectionDraft,
-    selectionSearch,
-    setSelectionSearch,
-    selectionLoading,
-    selectionError,
-    selectionSaving,
-    selectionMissing,
-    reorderMode,
-    setReorderMode,
-    selectedProductList,
-    refreshSelectionView,
-    setSelectionDraftNoteContent,
-    isPublicSelection,
-    checkedItemCount,
-    allSelectionItemsChecked,
-    setSelectionProductChecked,
-    setSelectionNoteChecked,
-    toggleSelectAllInSelection,
-    hasSelectionUnsavedChanges,
-    setSelectionDraftNote,
-    addMainSelectionToDraft,
-    clearCheckedFromSelectionDraft,
-    moveSelectionRow,
-    loadSelectionIntoCurrent,
-    saveSelectionDraft,
-    backFromSelection,
-    saveSelectionDraftAndLeave,
-    selectionCombinedAll,
-    selectionRowsFiltered,
-    setSelectionDraftVariant,
+    primaryDomain, noteObjects, selectionNoteDraft, checkedSelectionProducts, checkedSelectionNotes, subtitleDraft,
+    setSubtitleDraft, selectionSlot, selectionDraft, selectionSearch, setSelectionSearch, selectionLoading,
+    selectionError, selectionSaving, selectionMissing, reorderMode, setReorderMode, selectedProductList,
+    refreshSelectionView, setSelectionDraftNoteContent, isPublicSelection, checkedItemCount,
+    allSelectionItemsChecked, setSelectionProductChecked, setSelectionNoteChecked, toggleSelectAllInSelection,
+    hasSelectionUnsavedChanges, setSelectionDraftNote, addMainSelectionToDraft, clearCheckedFromSelectionDraft,
+    moveSelectionRow, loadSelectionIntoCurrent, saveSelectionDraft, backFromSelection, saveSelectionDraftAndLeave,
+    selectionCombinedAll, selectionRowsFiltered, setSelectionDraftVariant
   } = s;
   const renderSelectionView = () => (
     <s-page heading={selectionSlotLabel(selectionSlot!)} inlineSize="large">
@@ -8354,73 +8138,18 @@ function makeSelectionView(s: AppState, shared: SharedViews) {
 }
 function makeMainView(s: AppState, shared: SharedViews) {
   const {
-    productSearch,
-    appliedSearch,
-    searchNotice,
-    productsLoading,
-    productError,
-    noteObjects,
-    noteDraftText,
-    setNoteDraftText,
-    refreshing,
-    selectionsError,
-    templates,
-    templatesLoading,
-    templateError,
-    templateSearch,
-    setTemplateSearch,
-    templateSort,
-    setTemplateSort,
-    templateFolders,
-    folderModalId,
-    folderNameDraft,
-    setFolderNameDraft,
-    movingTemplateId,
-    pendingDeleteFolderId,
-    folderError,
-    setFolderError,
-    pinError,
-    deleteError,
-    deleting,
-    confirmedName,
-    download,
-    downloadProgress,
-    downloadError,
-    currentSelectionVariantCount,
-    selectedTemplates,
-    pendingDeleteTemplate,
-    displayedProducts,
-    runSearch,
-    clearSearch,
-    handleSearchInput,
-    refreshAll,
-    openNoteModal,
-    appendSearchToNote,
-    saveNoteEntry,
-    discardNoteDraft,
-    inStockDisplayedCount,
-    bulkActive,
-    toggleBulkSelect,
-    clearProductSelection,
-    clearTemplateSelection,
-    openNewTemplate,
-    openSettings,
-    openAddFolder,
-    folderNameTaken,
-    saveFolderName,
-    confirmDeleteFolder,
-    setTemplateInFolder,
-    setTemplateMain,
-    cancelDelete,
-    confirmDelete,
-    templateGroups,
-    storageLabel,
-    canDownload,
-    downloadBuildFailed,
-    preparingDownload,
-    onDownloadClick,
-    openSelectionView,
-    selectionMenuLabel,
+    folderModalParentId, movingFolderId, moveFolderTo, productSearch, appliedSearch, searchNotice, productsLoading,
+    productError, noteObjects, noteDraftText, setNoteDraftText, refreshing, selectionsError, templates,
+    templatesLoading, templateError, templateSearch, setTemplateSearch, templateSort, setTemplateSort,
+    templateFolders, folderModalId, folderNameDraft, setFolderNameDraft, movingTemplateId, pendingDeleteFolderId,
+    folderError, setFolderError, pinError, deleteError, deleting, confirmedName, download, downloadProgress,
+    downloadError, currentSelectionVariantCount, selectedTemplates, pendingDeleteTemplate, displayedProducts,
+    runSearch, clearSearch, handleSearchInput, refreshAll, openNoteModal, appendSearchToNote, saveNoteEntry,
+    discardNoteDraft, inStockDisplayedCount, bulkActive, toggleBulkSelect, clearProductSelection,
+    clearTemplateSelection, openNewTemplate, openSettings, openAddFolder, folderNameTaken, saveFolderName,
+    confirmDeleteFolder, setTemplateInFolder, setTemplateMain, cancelDelete, confirmDelete, templateGroups,
+    storageLabel, canDownload, downloadBuildFailed, preparingDownload, onDownloadClick, openSelectionView,
+    selectionMenuLabel
   } = s;
   const { renderTemplateRows, renderProductPager, renderProductRow } = shared;
   const renderMainView = () => {
@@ -8628,7 +8357,7 @@ function makeMainView(s: AppState, shared: SharedViews) {
                   </s-button>
                   <s-menu id="template-add-menu" accessibilityLabel="Add">
                     <s-button onClick={openNewTemplate}>Add template</s-button>
-                    <s-button commandFor="folder-name-modal" command="--show" onClick={openAddFolder}>
+                    <s-button commandFor="folder-name-modal" command="--show" onClick={() => openAddFolder(null)}>
                       Add folder
                     </s-button>
                   </s-menu>
@@ -8736,14 +8465,20 @@ function makeMainView(s: AppState, shared: SharedViews) {
         </s-section>
       </s-grid>
 
-      <s-modal id="folder-name-modal" heading={folderModalId ? 'Rename folder' : 'New folder'}>
+      <s-modal
+        id="folder-name-modal"
+        heading={folderModalId ? 'Rename folder' : folderModalParentId ? 'New subfolder' : 'New folder'}
+      >
         <s-stack gap="small">
+          {!folderModalId && folderModalParentId ? (
+            <s-text color="subdued">{`Inside "${folderPath(templateFolders, folderModalParentId)}"`}</s-text>
+          ) : null}
           <s-text-field
             label="Folder name"
             value={folderNameDraft}
             error={
               folderNameDraft.trim() !== '' && folderNameTaken(folderNameDraft)
-                ? 'A folder with that name already exists'
+                ? 'A folder with that name already exists here'
                 : undefined
             }
             onInput={(e: any) => setFolderNameDraft(e.currentTarget.value)}
@@ -8790,12 +8525,12 @@ function makeMainView(s: AppState, shared: SharedViews) {
                 {templateFolders.length === 0 ? (
                   <s-text color="subdued">No folders yet. Use Add &gt; Add folder to create one.</s-text>
                 ) : (
-                  templateFolders.map((folder: TemplateFolder) => {
+                  foldersInTreeOrder(templateFolders).map(({ folder }) => {
                     const inFolder = managed ? isInFolder(managed, folder.id) : false;
                     return (
                       <s-checkbox
                         key={folder.id}
-                        label={folder.name}
+                        label={folderPath(templateFolders, folder.id)}
                         checked={inFolder}
                         onChange={(e: any) => {
                           const want = Boolean(e.currentTarget.checked);
@@ -8815,9 +8550,46 @@ function makeMainView(s: AppState, shared: SharedViews) {
         </s-button>
       </s-modal>
 
+      <s-modal id="move-folder-modal" heading="Move folder">
+        <s-stack gap="small">
+          <s-text color="subdued">
+            {movingFolderId
+              ? `Choose where "${folderPath(templateFolders, movingFolderId)}" goes. Everything inside it moves with it.`
+              : ''}
+          </s-text>
+          {(() => {
+            if (!movingFolderId) return null;
+            const parentNow = folderParents(templateFolders).get(movingFolderId) ?? null;
+            const below = folderSubtreeIds(templateFolders, movingFolderId);
+            const choose = (parentId: string | null) => (e: any) => {
+              if (!Boolean(e.currentTarget.checked) || parentId === parentNow) return;
+              moveFolderTo(movingFolderId, parentId);
+            };
+            return (
+              <s-stack gap="small">
+                <s-checkbox label="Top level" checked={parentNow === null} onChange={choose(null)} />
+                {foldersInTreeOrder(templateFolders)
+                  .filter(({ folder }) => !below.has(folder.id))
+                  .map(({ folder }) => (
+                    <s-checkbox
+                      key={folder.id}
+                      label={folderPath(templateFolders, folder.id)}
+                      checked={parentNow === folder.id}
+                      onChange={choose(folder.id)}
+                    />
+                  ))}
+              </s-stack>
+            );
+          })()}
+        </s-stack>
+        <s-button slot="primary-action" variant="primary" commandFor="move-folder-modal" command="--hide">
+          Done
+        </s-button>
+      </s-modal>
+
       <s-modal id="delete-folder-modal" heading="Delete folder?">
         <s-text>
-          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates move back to the main list; none are deleted.`}
+          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates leave the folder (back to the main list if it was their only folder) and its subfolders move up a level; no template is deleted.`}
         </s-text>
         <s-button
           slot="primary-action"
@@ -8922,19 +8694,9 @@ function makeMainView(s: AppState, shared: SharedViews) {
 }
 function makeSettingsView(s: AppState, shared: SharedViews) {
   const {
-    primaryDomain,
-    historyLoading,
-    historyError,
-    historySearch,
-    setHistorySearch,
-    downloadMode,
-    singleFileAsZip,
-    backToMain,
-    openGlobalVarsPage,
-    chooseDownloadMode,
-    chooseSingleFileAsZip,
-    historyCombinedAll,
-    historyRowsFiltered,
+    primaryDomain, historyLoading, historyError, historySearch, setHistorySearch, downloadMode, singleFileAsZip,
+    backToMain, openGlobalVarsPage, chooseDownloadMode, chooseSingleFileAsZip, historyCombinedAll,
+    historyRowsFiltered
   } = s;
   const renderSettingsView = () => (
     <s-page heading="Settings">
@@ -9115,26 +8877,10 @@ function makeSettingsView(s: AppState, shared: SharedViews) {
 }
 function makeGlobalsView(s: AppState, shared: SharedViews) {
   const {
-    globalVars,
-    globalVarSearch,
-    setGlobalVarSearch,
-    globalVarError,
-    globalVarTitleDraft,
-    setGlobalVarTitleDraft,
-    globalVarBodyDraft,
-    setGlobalVarBodyDraft,
-    globalVarTitleError,
-    globalVarSaving,
-    globalUnknownFunctions,
-    insertIntoGlobalBody,
-    backFromGlobalVars,
-    openGlobalVarModal,
-    clearGlobalVarDraft,
-    saveGlobalVarEntry,
-    deleteGlobalVar,
-    moveGlobalVar,
-    globalVarsFiltered,
-    isNewGlobalVar,
+    globalVars, globalVarSearch, setGlobalVarSearch, globalVarError, globalVarTitleDraft, setGlobalVarTitleDraft,
+    globalVarBodyDraft, setGlobalVarBodyDraft, globalVarTitleError, globalVarSaving, globalUnknownFunctions,
+    insertIntoGlobalBody, backFromGlobalVars, openGlobalVarModal, clearGlobalVarDraft, saveGlobalVarEntry,
+    deleteGlobalVar, moveGlobalVar, globalVarsFiltered, isNewGlobalVar
   } = s;
   const { renderInsertButtons, renderInsertMenus } = shared;
   const renderGlobalVarsView = () => (

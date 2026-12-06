@@ -2,38 +2,12 @@
 // Moved verbatim out of the former single Extension component; `s` is the app state (see app-state.tsx).
 export function makeSharedViews(s: AppState) {
   const {
-    primaryDomain,
-    productSearch,
-    productPageInfo,
-    selectedProducts,
-    productNotes,
-    selectedVariantIds,
-    globalVars,
-    templateSearch,
-    expandedFolderIds,
-    setMovingTemplateId,
-    setPendingDeleteFolderId,
-    selectedTemplateIds,
-    pinningId,
-    INSERT_PLACEHOLDER,
-    handleNextProducts,
-    handlePrevProducts,
-    toggleProduct,
-    setProductNote,
-    toggleVariantChecked,
-    rowDomId,
-    handleTemplateRowClick,
-    openEditTemplate,
-    handleFolderClick,
-    openRenameFolder,
-    toggleFolderPin,
-    addSelectedToFolder,
-    removeSelectedFromFolder,
-    copyTemplate,
-    togglePin,
-    openDeleteModal,
-    templateGroups,
-    metafieldTokens,
+    openAddFolder, setMovingFolderId, primaryDomain, productSearch, productPageInfo, selectedProducts,
+    productNotes, selectedVariantIds, globalVars, templateSearch, expandedFolderIds, setMovingTemplateId,
+    setPendingDeleteFolderId, selectedTemplateIds, pinningId, INSERT_PLACEHOLDER, handleNextProducts,
+    handlePrevProducts, toggleProduct, setProductNote, toggleVariantChecked, rowDomId, handleTemplateRowClick,
+    openEditTemplate, handleFolderClick, openRenameFolder, toggleFolderPin, addSelectedToFolder,
+    removeSelectedFromFolder, copyTemplate, togglePin, openDeleteModal, templateGroups, metafieldTokens
   } = s;
 
 
@@ -366,17 +340,22 @@ export function makeSharedViews(s: AppState) {
     );
   };
 
-  const renderFolderRow = (folder: TemplateFolder, open: boolean) => {
+  // A folder row. `depth` is how deep it is shown (0 = top level; each level adds a line on the left); `path` replaces
+  // the name in search results, where folders are listed flat ("Parent / Child").
+  const renderFolderRow = (folder: TemplateFolder, open: boolean, depth: number, path?: string) => {
     const toggleId = rowDomId('folder-toggle', folder.id);
     return (
                     <s-table-row key={`folder-${folder.id}`} clickDelegate={toggleId}>
                       <s-table-cell>
-                        <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
-                          <s-stack direction="inline" gap="small" alignItems="center">
-                            <s-heading>{open ? '▼' : '▶'}</s-heading>
-                            <s-heading>{folder.name}</s-heading>
-                          </s-stack>
-                        </s-clickable>
+                        {withFolderLines(
+                          depth,
+                          <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
+                            <s-stack direction="inline" gap="small" alignItems="center">
+                              <s-heading>{open ? '▼' : '▶'}</s-heading>
+                              <s-heading>{path || folder.name}</s-heading>
+                            </s-stack>
+                          </s-clickable>,
+                        )}
                       </s-table-cell>
                       <s-table-cell>
                         <s-button
@@ -403,6 +382,20 @@ export function makeSharedViews(s: AppState) {
                             onClick={() => removeSelectedFromFolder(folder.id)}
                           >
                             Remove selected from folder
+                          </s-button>
+                          <s-button
+                            commandFor="folder-name-modal"
+                            command="--show"
+                            onClick={() => openAddFolder(folder.id)}
+                          >
+                            Add subfolder
+                          </s-button>
+                          <s-button
+                            commandFor="move-folder-modal"
+                            command="--show"
+                            onClick={() => setMovingFolderId(folder.id)}
+                          >
+                            Move folder
                           </s-button>
                           <s-button
                             commandFor="folder-name-modal"
@@ -434,21 +427,27 @@ export function makeSharedViews(s: AppState) {
     const rows: any[] = [];
     const ids: string[] = [];
     const searching = templateSearch.trim() !== '';
+    // A folder row, then (when open) its subfolders -- each with its own contents -- and then its templates, one level
+    // deeper.
+    const addFolder = (item: TemplateListItem, depth: number): void => {
+      if (item.kind !== 'folder') return;
+      const open = searching || expandedFolderIds.includes(item.folder.id);
+      rows.push(renderFolderRow(item.folder, open, depth, item.path));
+      ids.push(`folder-${item.folder.id}-${depth}-${open ? 'open' : 'closed'}`);
+      if (!open) return;
+      for (const child of item.children) addFolder(child, depth + 1);
+      for (const tpl of item.list) {
+        rows.push(renderTemplateRow(tpl, depth + 1, item.folder.id));
+        ids.push(`${item.folder.id}-${tpl.id}`);
+      }
+    };
     for (const item of templateGroups.items) {
       if (item.kind === 'template') {
         rows.push(renderTemplateRow(item.tpl, 0, 'main'));
         ids.push(`main-${item.tpl.id}`);
         continue;
       }
-      const open = searching || expandedFolderIds.includes(item.folder.id);
-      rows.push(renderFolderRow(item.folder, open));
-      ids.push(`folder-${item.folder.id}-${open ? 'open' : 'closed'}`);
-      if (open) {
-        for (const tpl of item.list) {
-          rows.push(renderTemplateRow(tpl, 1, item.folder.id));
-          ids.push(`${item.folder.id}-${tpl.id}`);
-        }
-      }
+      addFolder(item, 0);
     }
     return { rows, signature: ids.join('|') };
   };

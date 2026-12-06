@@ -72,6 +72,8 @@ export type FileBreak = 'selection' | 'object' | 'product' | 'note' | 'variant';
 export interface TemplateFolder {
   id: string;
   name: string;
+  // The folder this one sits inside; absent/null = top level. A parent that no longer exists (or a loop) counts as top level.
+  parentId?: string | null;
   // A pinned folder sorts among the pinned templates (by when it was pinned, newest first) instead of below them.
   pinned?: boolean;
   pinnedAt?: number | null;

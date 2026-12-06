@@ -2,26 +2,10 @@
 // Moved verbatim out of the former single Extension component; `s` is the app state (see app-state.tsx).
 export function makeGlobalsView(s: AppState, shared: SharedViews) {
   const {
-    globalVars,
-    globalVarSearch,
-    setGlobalVarSearch,
-    globalVarError,
-    globalVarTitleDraft,
-    setGlobalVarTitleDraft,
-    globalVarBodyDraft,
-    setGlobalVarBodyDraft,
-    globalVarTitleError,
-    globalVarSaving,
-    globalUnknownFunctions,
-    insertIntoGlobalBody,
-    backFromGlobalVars,
-    openGlobalVarModal,
-    clearGlobalVarDraft,
-    saveGlobalVarEntry,
-    deleteGlobalVar,
-    moveGlobalVar,
-    globalVarsFiltered,
-    isNewGlobalVar,
+    globalVars, globalVarSearch, setGlobalVarSearch, globalVarError, globalVarTitleDraft, setGlobalVarTitleDraft,
+    globalVarBodyDraft, setGlobalVarBodyDraft, globalVarTitleError, globalVarSaving, globalUnknownFunctions,
+    insertIntoGlobalBody, backFromGlobalVars, openGlobalVarModal, clearGlobalVarDraft, saveGlobalVarEntry,
+    deleteGlobalVar, moveGlobalVar, globalVarsFiltered, isNewGlobalVar
   } = s;
   const { renderInsertButtons, renderInsertMenus } = shared;
 

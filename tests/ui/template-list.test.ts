@@ -97,3 +97,71 @@ describe('folder membership helpers', () => {
     expect(withoutFolder(a, 'F1')).toBe(a);
   });
 });
+
+import {
+  folderParents,
+  folderSubtreeIds,
+  folderPath,
+  foldersInTreeOrder,
+  withoutFolderKeepingSubfolders,
+  canMoveFolder,
+} from '../../src/ui/template-list';
+
+describe('nested folders', () => {
+  const tree: TemplateFolder[] = [
+    { id: 'A', name: 'Strings' },
+    { id: 'B', name: 'Electric', parentId: 'A' },
+    { id: 'C', name: 'Nickel', parentId: 'B' },
+    { id: 'D', name: 'Acoustic', parentId: 'A' },
+    { id: 'E', name: 'Tags' },
+  ];
+  const deep = (items: ReturnType<typeof orderTemplateList>, depth = 0): string[] =>
+    items.flatMap((i) =>
+      i.kind === 'template'
+        ? [`${'  '.repeat(depth)}${i.tpl.id}`]
+        : [`${'  '.repeat(depth)}[${i.folder.id}]`, ...deep(i.children, depth + 1), ...i.list.map((t) => `${'  '.repeat(depth + 1)}${t.id}`)],
+    );
+  it('lists subfolders inside their parent (subfolders first, then templates), only top-level folders at the root', () => {
+    const list = [t('t1', { folderIds: ['C'] }), t('t2', { folderIds: ['A'] }), t('t3')];
+    expect(deep(orderTemplateList(list, tree, '', 'old-new'))).toEqual([
+      '[A]', '  [B]', '    [C]', '      t1', '  [D]', '  t2', '[E]', 't3',
+    ]);
+  });
+  it('pinned subfolders come first among their siblings', () => {
+    const pinned = tree.map((f) => (f.id === 'D' ? { ...f, pinned: true, pinnedAt: 5 } : f));
+    expect(deep(orderTemplateList([], pinned, '', 'old-new')).slice(0, 3)).toEqual(['[A]', '  [D]', '  [B]']);
+  });
+  it('a search lists matching folders flat with their path', () => {
+    const items = orderTemplateList([t('nickel set', { folderIds: ['C'] })], tree, 'nickel', 'a-z');
+    expect(items[0].kind === 'folder' && items[0].path).toBe('Strings / Electric / Nickel');
+  });
+  it('a parent that no longer exists, or a loop, counts as top level', () => {
+    const broken: TemplateFolder[] = [
+      { id: 'X', name: 'x', parentId: 'GONE' },
+      { id: 'P', name: 'p', parentId: 'Q' },
+      { id: 'Q', name: 'q', parentId: 'P' },
+    ];
+    const parents = folderParents(broken);
+    expect(parents.get('X')).toBeNull();
+    expect(parents.get('P')).toBeNull();
+    expect(parents.get('Q')).toBeNull();
+    expect(deep(orderTemplateList([], broken, '', 'old-new'))).toEqual(['[X]', '[P]', '[Q]']);
+  });
+  it('subtree, path and tree order', () => {
+    expect([...folderSubtreeIds(tree, 'A')].sort()).toEqual(['A', 'B', 'C', 'D']);
+    expect(folderPath(tree, 'C')).toBe('Strings / Electric / Nickel');
+    expect(foldersInTreeOrder(tree).map((x) => `${x.depth}${x.folder.id}`)).toEqual(['0A', '1B', '2C', '1D', '0E']);
+  });
+  it('deleting a folder moves its subfolders up one level', () => {
+    const after = withoutFolderKeepingSubfolders(tree, 'B');
+    expect(after.find((f) => f.id === 'C')?.parentId).toBe('A');
+    expect(after.some((f) => f.id === 'B')).toBe(false);
+    expect(withoutFolderKeepingSubfolders(tree, 'A').filter((f) => f.parentId === null).map((f) => f.id)).toEqual(['B', 'D']);
+  });
+  it('a folder cannot be moved into itself or anything below it', () => {
+    expect(canMoveFolder(tree, 'A', 'C')).toBe(false);
+    expect(canMoveFolder(tree, 'A', 'A')).toBe(false);
+    expect(canMoveFolder(tree, 'C', 'E')).toBe(true);
+    expect(canMoveFolder(tree, 'B', null)).toBe(true);
+  });
+});

@@ -192,16 +192,16 @@ describe('template folders, move and copy', () => {
     expect(src).toContain('commandFor="template-add-menu"');
     expect(src).toContain('Add template');
     expect(src).toContain('Add folder');
-    expect(src).toContain('<s-modal id="folder-name-modal"');
+    expect(src).toContain('id="folder-name-modal"');
   });
   it('a folder shows its bold name with a triple-dots menu (rename, delete) and expands its templates on click, indented', () => {
     expect(src).toContain("rowDomId('folder-toggle', folder.id)");
     expect(src).toContain('Rename folder');
     expect(src).toContain('Delete folder');
-    expect(src).toContain('rows.push(renderTemplateRow(tpl, 1, item.folder.id));');
+    expect(src).toContain('rows.push(renderTemplateRow(tpl, depth + 1, item.folder.id));');
     expect(src).toContain('{templateTable.rows}');
     expect(src).toContain('borderWidth="none none none base"');
-    expect(src).toContain('renderTemplateRow(tpl, 1, item.folder.id)');
+    expect(src).toContain('renderTemplateRow(tpl, depth + 1, item.folder.id)');
   });
   it('the template menu has Move (a folder checklist; unchecking returns it to the main list) and Copy template', () => {
     expect(src).toContain('commandFor="move-template-modal"');
@@ -243,7 +243,7 @@ describe('folder pinning and icon', () => {
   it('a folder can be pinned from its menu and shows a large bold arrow beside a bold name', () => {
     expect(src).toContain('onClick={() => toggleFolderPin(folder)}');
     expect(src).toContain("<s-heading>{open ? '▼' : '▶'}</s-heading>");
-    expect(src).toContain('<s-heading>{folder.name}</s-heading>');
+    expect(src).toContain('<s-heading>{path || folder.name}</s-heading>');
     expect(src).not.toContain('📁');
     expect(src).not.toContain('📂');
   });
@@ -290,7 +290,7 @@ describe('multi-folder templates and pinned folder menu', () => {
 describe('folder fixes: Manage, table rebuild, folder clicks', () => {
   it('Manage lists Main page first and applies the checkbox state the event reports', () => {
     const modal = between('<s-modal id="move-template-modal"', '</s-modal>');
-    expect(modal.indexOf('label="Main page"')).toBeLessThan(modal.indexOf('label={folder.name}'));
+    expect(modal.indexOf('label="Main page"')).toBeLessThan(modal.indexOf('label={folderPath(templateFolders, folder.id)}'));
     expect(modal).toContain('setTemplateMain(managed.id, want)');
     expect(modal).toContain('const want = Boolean(e.currentTarget.checked);');
     expect(modal).toContain('if (!managed || want === inFolder) return;');
@@ -374,5 +374,19 @@ describe('UI module layout', () => {
     expect(ext.split('\n').length).toBeLessThan(60);
     expect(ext).toContain('const s = useAppState();');
     for (const v of ['makeEditorView', 'makeSelectionView', 'makeSettingsView', 'makeGlobalsView', 'makeMainView']) expect(ext).toContain(v);
+  });
+});
+
+describe('subfolders in the template list', () => {
+  it('a folder menu offers Add subfolder and Move folder; Move cannot pick the folder itself or anything below it', () => {
+    expect(src).toContain('onClick={() => openAddFolder(folder.id)}');
+    expect(src).toContain('onClick={() => setMovingFolderId(folder.id)}');
+    expect(src).toContain('<s-modal id="move-folder-modal" heading="Move folder">');
+    expect(src).toContain('.filter(({ folder }) => !below.has(folder.id))');
+    expect(src).toContain('onClick={() => openAddFolder(null)}');
+  });
+  it('rows nest: subfolders and templates one level deeper, with a line per level', () => {
+    expect(src).toContain('for (const child of item.children) addFolder(child, depth + 1);');
+    expect(src).toContain('rows.push(renderFolderRow(item.folder, open, depth, item.path));');
   });
 });
