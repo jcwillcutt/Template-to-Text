@@ -139,6 +139,12 @@ Equation:    {{ = {{x}} + 1 }}    Always start an equation with =, and always wr
 
 Supported operators: + - * / % ^ (and parentheses).
 
+Results are shown to 15 significant digits, so tiny computer rounding errors disappear:
+{{ = 0.1 + 0.2 }} gives 0.3, {{ = 10/3 }} gives 3.33333333333333. To keep a set number of
+decimals use {{ #case=f2 }}...{{/case}} (round down) or {{ #case=r2 }}...{{/case}} (round to
+nearest); see Case in section 9. A division by zero shows an error marker (inside an {{ #if }}
+condition it counts as empty, so the condition is FALSE).
+
 Example:
   {{ x = 3 }}
   {{ x = {{ ={{x}}*2 }} }}
@@ -354,6 +360,10 @@ Case -- change the capitalization of the inner content:
      html       & < > " ' become &amp; &lt; &gt; &quot; &#39;
      xml        & < > " ' become &amp; &lt; &gt; &quot; &apos;
      url        for inside a link: every character a URL treats specially is percent-encoded
+   Decimals -- for a number (text that is not a number is left unchanged):
+     fN         rounded DOWN to N decimals, always showing N decimals: f0 is floor (3.9 -> 3),
+                f2 of 12.5 is 12.50. N can come from a variable: {{ #case=f{{ d }} }}
+     rN         rounded to the nearest with N decimals (halves away from zero): r2 of 1.005 is 1.01
   !case: an unknown name shows a visible error marker listing the choices
   Ex:
   {{ #case=upper }}{{ product.title }}{{/case}}
@@ -368,6 +378,8 @@ Case -- change the capitalization of the inner content:
   -->  {"title": "12\\" Ruler"}
   https://example.com/search?q={{ #case=url }}Blue Mug & Co{{/case}}
   -->  https://example.com/search?q=Blue%20Mug%20%26%20Co
+  {{ #case=f2 }}{{ = 10/3 }}{{/case}}
+  -->  3.33
 
 Strip -- remove one kind of character from the inner content:
   -strip (name, required): what to remove, one of
@@ -597,6 +609,7 @@ QUICK REFERENCE
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
 {{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
 {{ #case=csv/csv-quoted/tsv/json/html/xml/url }} ... {{/case}}   (escape a value for that file format)
+{{ #case=f2 }} ... {{/case}}  {{ #case=r2 }} ... {{/case}}        (2 decimals, rounded down / to nearest)
 {{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}

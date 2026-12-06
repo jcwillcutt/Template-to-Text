@@ -351,3 +351,17 @@ describe('unrecognized function warning', () => {
     expect(src.match(/heading="Unrecognized function"/g)).toHaveLength(2);
   });
 });
+
+describe('preview and download errors', () => {
+  it('the preview is built only while its popup is open, after a pause', () => {
+    expect(src).toContain('if (!previewOpen) return;');
+    expect(src).toContain('onHide={() => setPreviewOpen(false)}');
+    expect(src).toContain('const delay = previewFreshRef.current ? 0 : PREVIEW_DEBOUNCE_MS;');
+    expect(src).not.toContain('const preview = useMemo');
+  });
+  it('the download and preview banners show the reason', () => {
+    expect(src).toContain('setDownloadError(errorText(err));');
+    expect(src).toContain("{downloadError ? ` Reason: ${downloadError}` : ' Try a different selection or template.'}");
+    expect(src).toContain("{preview.error ? ` Reason: ${preview.error}` : ''}");
+  });
+});

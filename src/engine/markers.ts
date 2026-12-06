@@ -78,6 +78,11 @@ export function globalLimitMarker(name: string): string {
   return `[[ global variable "${name}" was not expanded -- too many nested expansions, it probably refers to itself ]]`;
 }
 
+// An equation whose result is not a number (a division by zero).
+export function mathNotFiniteMarker(expression: string): string {
+  return `[[ equation "${expression}" divides by zero ]]`;
+}
+
 // {{ #case=... }} / {{ #strip=... }} with an option that does not exist.
 export function unknownOptionMarker(tag: string, value: string, options: string[]): string {
   return `[[ unknown ${tag} option "${value}" -- use one of: ${options.join(', ')} ]]`;

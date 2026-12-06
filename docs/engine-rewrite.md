@@ -100,6 +100,7 @@ Each is pinned in both directions in `tests/engine/differential.test.ts` ("inten
 | 13 | Block tools inside conditions, equations and numeric tag options | Left as literal text (the comparison was always FALSE) | Evaluated | None: the old result was wrong. |
 | 14 | New functions `{{ #case=... }}` and `{{ #strip=... }}` | Not present (printed as text) | Case conversion and character removal; see the syntax guide section 9 | None: tags that did nothing before now do something. `#case` also escapes values for a file format (`csv`, `csv-quoted`, `tsv`, `json`, `html`, `xml`, `url`). |
 | 15 | New `{{ #ifelse=COND }}` | Not present (printed as text) | Else-if branches inside an `#if`, any number, evaluated in order (stored flat, so a chain of 20,000 does not overflow the stack) | None. |
+| 16 | Equation results | Raw floating point (`0.1+0.2` gave `0.30000000000000004`); division by zero blank | 15 significant digits (`0.3`); division by zero shows a marker, except inside a condition where it is still empty (FALSE). `#case=fN`/`rN` keep N decimals. | A template that relied on the long float digits (unlikely). |
 
 ## Not done (and why)
 

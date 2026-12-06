@@ -65,3 +65,11 @@ describe('multi-template downloads', () => {
     ]);
   });
 });
+
+describe('multi-template errors name the template', () => {
+  it('a template with no file break is reported by title', () => {
+    const plan = planMultiTemplateDownload([tpl('Good', 'product'), tpl('Broken', null)], makeProducts(1), [], 'shop.myshopify.com', FIXED_NOW, {}, 'grouped');
+    const builds = Array.from({ length: plan.count }, (_, i) => () => plan.build(i));
+    expect(() => builds.forEach((b) => b())).toThrow(/Template "Broken": This template has no file break selected/);
+  });
+});

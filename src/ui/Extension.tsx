@@ -265,6 +265,8 @@ function Extension() {
     packaging: boolean;
   } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState<boolean>(false);
+  // Why the download could not be built (shown in its error banner).
+  const [downloadError, setDownloadError] = useState<string>('');
   // Monotonically increasing id of the newest preparation run, so an outdated in-flight build stops
   // as soon as the selection or template changes again.
   const downloadBuildRef = useRef<number>(0);
@@ -2134,6 +2136,7 @@ function Extension() {
     downloadBuildRef.current = buildId;
     setDownload(null);
     setDownloadFailed(false);
+    setDownloadError('');
     if (
       selectedTemplates.length === 0 ||
       (selectedProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
@@ -2242,8 +2245,9 @@ function Extension() {
           isZip: true,
         });
         setDownloadProgress(null);
-      } catch {
+      } catch (err: unknown) {
         if (downloadBuildRef.current !== buildId) return;
+        setDownloadError(errorText(err));
         setDownloadFailed(true);
         setDownloadProgress(null);
       }
@@ -2281,32 +2285,51 @@ function Extension() {
   const previewEmptySelectionDownloadable =
     editorFileBreak === 'selection' && !templateNeedsSelectionObjects(editorBody);
 
-  const preview = useMemo<{ files: ZipEntry[]; failed: boolean }>(() => {
-    if (
-      selectedProductList.length === 0 &&
-      noteObjects.length === 0 &&
-      !previewEmptySelectionDownloadable
-    ) {
-      return { files: [], failed: false };
-    }
-    try {
-      const output = buildOutputFiles(
-        editorTitle,
-        editorBody,
-        editorExtension,
-        selectedProductList,
-        noteObjects,
-        editorFileBreak,
-        editorMergeCondition,
-        primaryDomain,
-        new Date(),
-        globalBodiesByTitle,
-      );
-      return { files: output.files, failed: false };
-    } catch {
-      return { files: [], failed: true };
-    }
+  // The Preview is built only while its popup is open, and a short pause after the last edit (it renders every file for
+  // the whole selection, which is too slow to do on every keystroke).
+  const [previewOpen, setPreviewOpen] = useState<boolean>(false);
+  const [preview, setPreview] = useState<{ files: ZipEntry[]; failed: boolean; error: string }>({
+    files: [],
+    failed: false,
+    error: '',
+  });
+  const previewFreshRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!previewOpen) return;
+    const build = (): void => {
+      if (
+        selectedProductList.length === 0 &&
+        noteObjects.length === 0 &&
+        !previewEmptySelectionDownloadable
+      ) {
+        setPreview({ files: [], failed: false, error: '' });
+        return;
+      }
+      try {
+        const output = buildOutputFiles(
+          editorTitle,
+          editorBody,
+          editorExtension,
+          selectedProductList,
+          noteObjects,
+          editorFileBreak,
+          editorMergeCondition,
+          primaryDomain,
+          new Date(),
+          globalBodiesByTitle,
+        );
+        setPreview({ files: output.files, failed: false, error: '' });
+      } catch (err: unknown) {
+        setPreview({ files: [], failed: true, error: errorText(err) });
+      }
+    };
+    // Right away when the popup opens; after a pause while it stays open and the inputs change.
+    const delay = previewFreshRef.current ? 0 : PREVIEW_DEBOUNCE_MS;
+    previewFreshRef.current = false;
+    const timer = setTimeout(build, delay);
+    return () => clearTimeout(timer);
   }, [
+    previewOpen,
     editorTitle,
     editorBody,
     editorExtension,
@@ -2326,6 +2349,8 @@ function Extension() {
 
   const openPreview = (): void => {
     setPreviewIndex(0);
+    previewFreshRef.current = true;
+    setPreviewOpen(true);
   };
 
   const showPreviousPreviewFile = (): void => {
@@ -3095,12 +3120,13 @@ function Extension() {
         </s-button>
       </s-stack>
 
-      <s-modal id="preview-modal" heading="Preview" size="large">
+      <s-modal id="preview-modal" heading="Preview" size="large" onHide={() => setPreviewOpen(false)}>
         <s-stack gap="base">
           {preview.failed ? (
             <s-banner tone="critical" heading="Could not build preview">
               <s-text>
                 The preview could not be generated from this template and the selected products.
+                {preview.error ? ` Reason: ${preview.error}` : ''}
               </s-text>
             </s-banner>
           ) : preview.files.length === 0 ? (
@@ -3789,8 +3815,8 @@ function Extension() {
       {downloadBuildFailed ? (
         <s-banner tone="critical" heading="Could not generate files">
           <s-text>
-            The file could not be generated from the selected products and template. Try a different
-            selection or template.
+            The file could not be generated from the selected products and template.
+            {downloadError ? ` Reason: ${downloadError}` : ' Try a different selection or template.'}
           </s-text>
         </s-banner>
       ) : null}

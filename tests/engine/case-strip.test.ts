@@ -90,7 +90,7 @@ describe('{{ #strip=TYPE }}', () => {
   });
   it('every documented option is handled', () => {
     for (const t of STRIP_TYPES) expect(applyStrip('Ab 1!', t)).not.toBeNull();
-    for (const m of CASE_MODES) expect(applyCase('Ab 1!', m)).not.toBeNull();
+    for (const m of CASE_MODES) expect(applyCase('Ab 1!', m.replace('N', '2')), m).not.toBeNull();
   });
 });
 
@@ -138,5 +138,38 @@ describe('{{ #case=... }} output escaping', () => {
   it('break and skip still work inside an escaped block in a loop', () => {
     const ps = [makeProduct(1), makeProduct(2), makeProduct(3)];
     expect(render('{{ #selection.foreach product, i=0 }}{{ #case=json }}{{ #if={{ i }} == 1 }}{{ skip }}{{/if}}{{ product.handle }};{{/case}}{{/selection.foreach}}', { products: ps })).toBe('product-1;product-3;');
+  });
+});
+
+describe('{{ #case=fN }} / {{ #case=rN }} decimals', () => {
+  const c = (mode: string, text: string) => applyCase(text, mode);
+  it('fN rounds down to N decimals (f0 is floor) and always shows N decimals', () => {
+    expect(c('f0', '3.9')).toBe('3');
+    expect(c('f0', '-3.2')).toBe('-4');
+    expect(c('f1', '12.37')).toBe('12.3');
+    expect(c('f2', '12.5')).toBe('12.50');
+    expect(c('f2', '7')).toBe('7.00');
+    expect(c('f2', '1.15')).toBe('1.15'); // not 1.14: floating-point noise is removed first
+    expect(c('f2', '-0.001')).toBe('-0.01');
+    expect(c('F2', '1e3')).toBe('1000.00');
+  });
+  it('rN rounds to the nearest, halves away from zero', () => {
+    expect(c('r0', '2.5')).toBe('3');
+    expect(c('r0', '-2.5')).toBe('-3');
+    expect(c('r2', '1.005')).toBe('1.01');
+    expect(c('r2', '2.344')).toBe('2.34');
+    expect(c('r1', '0.04')).toBe('0.0');
+  });
+  it('text that is not a number is returned unchanged; more than 20 decimals is an unknown option', () => {
+    expect(c('f2', 'abc')).toBe('abc');
+    expect(c('f2', '$12.50')).toBe('$12.50');
+    expect(c('f2', '')).toBe('');
+    expect(c('f21', '1')).toBeNull();
+  });
+  it('works on equations and with the decimal count from a variable', () => {
+    expect(r('{{ #case=f2 }}{{ = 10/3 }}{{/case}}')).toBe('3.33');
+    expect(r('{{ #case=r2 }}{{ = 2/3 }}{{/case}}')).toBe('0.67');
+    expect(r('{{ d = 1 }}{{ #case=f{{ d }} }}{{ = 22/7 }}{{/case}}')).toBe('3.1');
+    expect(r('{{ #case=f0 }}{{ variant.price }}{{/case}}')).toBe('20'); // product 1's variant price is 20.00
   });
 });

@@ -680,6 +680,9 @@ function globalBracesMarker(name: string): string {
 function globalLimitMarker(name: string): string {
   return `[[ global variable "${name}" was not expanded -- too many nested expansions, it probably refers to itself ]]`;
 }
+function mathNotFiniteMarker(expression: string): string {
+  return `[[ equation "${expression}" divides by zero ]]`;
+}
 function unknownOptionMarker(tag: string, value: string, options: string[]): string {
   return `[[ unknown ${tag} option "${value}" -- use one of: ${options.join(', ')} ]]`;
 }
@@ -1347,9 +1350,26 @@ function escapeMarkup(text: string, apostrophe: string): string {
 }
 const CASE_MODES = [
   'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
-  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url',
+  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url', 'fN', 'rN',
 ];
+const MAX_DECIMALS = 20;
+function toDecimals(text: string, decimals: number, round: boolean): string {
+  const trimmed = text.trim();
+  if (trimmed === '' || !/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(trimmed)) return text;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return text;
+  const scale = Math.pow(10, decimals);
+  const scaled = Number((value * scale).toPrecision(15));
+  const whole = round ? Math.sign(scaled) * Math.round(Math.abs(scaled)) : Math.floor(scaled);
+  const result = whole / scale;
+  return (result === 0 ? 0 : result).toFixed(decimals);
+}
 function applyCase(text: string, mode: string): string | null {
+  const decimals = /^([fr])(\d+)$/i.exec(mode.trim());
+  if (decimals) {
+    const n = Number(decimals[2]);
+    return n > MAX_DECIMALS ? null : toDecimals(text, n, decimals[1].toLowerCase() === 'r');
+  }
   switch (mode.trim().toLowerCase()) {
     case 'upper':
       return text.toUpperCase();
@@ -2067,6 +2087,7 @@ interface Ctx {
   ctl: 0 | 1 | 2;
   sawMarker: boolean;
   steps: number;
+  condDepth: number;
   window: { node: ForeachNode; from: number; to: number } | null;
 }
 const PRODUCT_FIELD_RESOLVERS: Record<string, (product: ProductData) => string> = (() => {
@@ -2892,6 +2913,7 @@ function createCtx(
     ctl: 0,
     sawMarker: false,
     steps: 0,
+    condDepth: 0,
     window: null,
   };
 }
@@ -2931,7 +2953,13 @@ function readString(str: string): Reading {
 }
 function readOperand(o: Operand, ctx: Ctx, sc: Scope): Reading {
   if (o.constant !== null) return o.pre ?? (o.pre = readString(o.constant));
-  const s = evalNodes(o.nodes, 0, ctx, sc, false);
+  ctx.condDepth += 1;
+  let s: string;
+  try {
+    s = evalNodes(o.nodes, 0, ctx, sc, false);
+  } finally {
+    ctx.condDepth -= 1;
+  }
   if (s.indexOf(MARKER_SNIPPET) !== -1) ctx.sawMarker = true;
   return readString(s);
 }
@@ -3176,7 +3204,8 @@ function evalMath(expr: Node[], ctx: Ctx, sc: Scope, numeric: boolean): string {
   const expression = evalNodes(expr, 0, ctx, sc, true);
   try {
     const value = evaluateMathExpression(expression);
-    if (Number.isFinite(value)) return String(value);
+    if (Number.isFinite(value)) return String(Number(value.toPrecision(15)));
+    return numeric ? '0' : ctx.condDepth > 0 ? '' : mathNotFiniteMarker(expression.trim());
   } catch (err: unknown) {
     const message = err && typeof (err as Error).message === 'string' ? (err as Error).message : '';
     if (!numeric && message.indexOf(UNRESOLVED_VARIABLE_ERROR_PREFIX) === 0) {
@@ -3634,10 +3663,21 @@ function planMultiTemplateDownload(
   mode: MultiDownloadMode,
 ): FilePlan {
   const timestamp = formatTimestamp(now);
+  const named = <T,>(title: string, run: () => T): T => {
+    try {
+      return run();
+    } catch (err: unknown) {
+      const message = err && typeof (err as Error).message === 'string' ? (err as Error).message : String(err);
+      throw new Error(`Template "${title}": ${message}`);
+    }
+  };
   const plans = templates
     .map((t) => ({
+      title: t.title,
       type: t.fileBreak ?? 'unset',
-      plan: planOutputFiles(t.title, t.body, t.extension, products, notes, t.fileBreak, t.mergeCondition, primaryDomain, now, globalBodiesByTitle),
+      plan: named(t.title, () =>
+        planOutputFiles(t.title, t.body, t.extension, products, notes, t.fileBreak, t.mergeCondition, primaryDomain, now, globalBodiesByTitle),
+      ),
     }))
     .filter((p) => p.plan.count > 0);
   const slots: Slot[] = [];
@@ -3688,7 +3728,7 @@ function planMultiTemplateDownload(
     zipName: `multiple-templates-${timestamp}.zip`,
     build: (index: number): ZipEntry => {
       const slot = slots[index];
-      const entry = plans[slot.plan].plan.build(slot.file);
+      const entry = named(plans[slot.plan].title, () => plans[slot.plan].plan.build(slot.file));
       return { name: uniqueName(slot.folder + slot.prefix + entry.name), content: entry.content };
     },
     sourceIdsByIndex: slots.map((s) => plans[s.plan].plan.sourceIdsByIndex[s.file] || []),
@@ -3721,6 +3761,11 @@ function registerClick(
     return { isDouble: true, next: null };
   }
   return { isDouble: false, next: { id, at: now } };
+}
+const PREVIEW_DEBOUNCE_MS = 300;
+function errorText(err: unknown): string {
+  if (err && typeof (err as Error).message === 'string' && (err as Error).message !== '') return (err as Error).message;
+  return String(err);
 }
 type SearchNode =
   | { t: 'term'; field: string | null; value: string }
@@ -4334,6 +4379,12 @@ Equation:    {{ = {{x}} + 1 }}    Always start an equation with =, and always wr
 
 Supported operators: + - * / % ^ (and parentheses).
 
+Results are shown to 15 significant digits, so tiny computer rounding errors disappear:
+{{ = 0.1 + 0.2 }} gives 0.3, {{ = 10/3 }} gives 3.33333333333333. To keep a set number of
+decimals use {{ #case=f2 }}...{{/case}} (round down) or {{ #case=r2 }}...{{/case}} (round to
+nearest); see Case in section 9. A division by zero shows an error marker (inside an {{ #if }}
+condition it counts as empty, so the condition is FALSE).
+
 Example:
   {{ x = 3 }}
   {{ x = {{ ={{x}}*2 }} }}
@@ -4549,6 +4600,10 @@ Case -- change the capitalization of the inner content:
      html       & < > " ' become &amp; &lt; &gt; &quot; &#39;
      xml        & < > " ' become &amp; &lt; &gt; &quot; &apos;
      url        for inside a link: every character a URL treats specially is percent-encoded
+   Decimals -- for a number (text that is not a number is left unchanged):
+     fN         rounded DOWN to N decimals, always showing N decimals: f0 is floor (3.9 -> 3),
+                f2 of 12.5 is 12.50. N can come from a variable: {{ #case=f{{ d }} }}
+     rN         rounded to the nearest with N decimals (halves away from zero): r2 of 1.005 is 1.01
   !case: an unknown name shows a visible error marker listing the choices
   Ex:
   {{ #case=upper }}{{ product.title }}{{/case}}
@@ -4563,6 +4618,8 @@ Case -- change the capitalization of the inner content:
   -->  {"title": "12\\" Ruler"}
   https://example.com/search?q={{ #case=url }}Blue Mug & Co{{/case}}
   -->  https://example.com/search?q=Blue%20Mug%20%26%20Co
+  {{ #case=f2 }}{{ = 10/3 }}{{/case}}
+  -->  3.33
 
 Strip -- remove one kind of character from the inner content:
   -strip (name, required): what to remove, one of
@@ -4792,6 +4849,7 @@ QUICK REFERENCE
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
 {{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
 {{ #case=csv/csv-quoted/tsv/json/html/xml/url }} ... {{/case}}   (escape a value for that file format)
+{{ #case=f2 }} ... {{/case}}  {{ #case=r2 }} ... {{/case}}        (2 decimals, rounded down / to nearest)
 {{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}
@@ -4960,6 +5018,7 @@ function Extension() {
     packaging: boolean;
   } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState<boolean>(false);
+  const [downloadError, setDownloadError] = useState<string>('');
   const downloadBuildRef = useRef<number>(0);
   const pendingDownloadTouchesRef = useRef<HistoryTouch[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number>(0);
@@ -6431,6 +6490,7 @@ function Extension() {
     downloadBuildRef.current = buildId;
     setDownload(null);
     setDownloadFailed(false);
+    setDownloadError('');
     if (
       selectedTemplates.length === 0 ||
       (selectedProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
@@ -6525,8 +6585,9 @@ function Extension() {
           isZip: true,
         });
         setDownloadProgress(null);
-      } catch {
+      } catch (err: unknown) {
         if (downloadBuildRef.current !== buildId) return;
+        setDownloadError(errorText(err));
         setDownloadFailed(true);
         setDownloadProgress(null);
       }
@@ -6545,32 +6606,48 @@ function Extension() {
   };
   const previewEmptySelectionDownloadable =
     editorFileBreak === 'selection' && !templateNeedsSelectionObjects(editorBody);
-  const preview = useMemo<{ files: ZipEntry[]; failed: boolean }>(() => {
-    if (
-      selectedProductList.length === 0 &&
-      noteObjects.length === 0 &&
-      !previewEmptySelectionDownloadable
-    ) {
-      return { files: [], failed: false };
-    }
-    try {
-      const output = buildOutputFiles(
-        editorTitle,
-        editorBody,
-        editorExtension,
-        selectedProductList,
-        noteObjects,
-        editorFileBreak,
-        editorMergeCondition,
-        primaryDomain,
-        new Date(),
-        globalBodiesByTitle,
-      );
-      return { files: output.files, failed: false };
-    } catch {
-      return { files: [], failed: true };
-    }
+  const [previewOpen, setPreviewOpen] = useState<boolean>(false);
+  const [preview, setPreview] = useState<{ files: ZipEntry[]; failed: boolean; error: string }>({
+    files: [],
+    failed: false,
+    error: '',
+  });
+  const previewFreshRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!previewOpen) return;
+    const build = (): void => {
+      if (
+        selectedProductList.length === 0 &&
+        noteObjects.length === 0 &&
+        !previewEmptySelectionDownloadable
+      ) {
+        setPreview({ files: [], failed: false, error: '' });
+        return;
+      }
+      try {
+        const output = buildOutputFiles(
+          editorTitle,
+          editorBody,
+          editorExtension,
+          selectedProductList,
+          noteObjects,
+          editorFileBreak,
+          editorMergeCondition,
+          primaryDomain,
+          new Date(),
+          globalBodiesByTitle,
+        );
+        setPreview({ files: output.files, failed: false, error: '' });
+      } catch (err: unknown) {
+        setPreview({ files: [], failed: true, error: errorText(err) });
+      }
+    };
+    const delay = previewFreshRef.current ? 0 : PREVIEW_DEBOUNCE_MS;
+    previewFreshRef.current = false;
+    const timer = setTimeout(build, delay);
+    return () => clearTimeout(timer);
   }, [
+    previewOpen,
     editorTitle,
     editorBody,
     editorExtension,
@@ -6587,6 +6664,8 @@ function Extension() {
     selectedProductList.length > 0 || noteObjects.length > 0 || previewEmptySelectionDownloadable;
   const openPreview = (): void => {
     setPreviewIndex(0);
+    previewFreshRef.current = true;
+    setPreviewOpen(true);
   };
   const showPreviousPreviewFile = (): void => {
     setPreviewIndex(previewPage > 0 ? previewPage - 1 : 0);
@@ -7213,12 +7292,13 @@ function Extension() {
         </s-button>
       </s-stack>
 
-      <s-modal id="preview-modal" heading="Preview" size="large">
+      <s-modal id="preview-modal" heading="Preview" size="large" onHide={() => setPreviewOpen(false)}>
         <s-stack gap="base">
           {preview.failed ? (
             <s-banner tone="critical" heading="Could not build preview">
               <s-text>
                 The preview could not be generated from this template and the selected products.
+                {preview.error ? ` Reason: ${preview.error}` : ''}
               </s-text>
             </s-banner>
           ) : preview.files.length === 0 ? (
@@ -7841,8 +7921,8 @@ function Extension() {
       {downloadBuildFailed ? (
         <s-banner tone="critical" heading="Could not generate files">
           <s-text>
-            The file could not be generated from the selected products and template. Try a different
-            selection or template.
+            The file could not be generated from the selected products and template.
+            {downloadError ? ` Reason: ${downloadError}` : ' Try a different selection or template.'}
           </s-text>
         </s-banner>
       ) : null}

@@ -200,11 +200,34 @@ function escapeMarkup(text: string, apostrophe: string): string {
 
 export const CASE_MODES = [
   'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
-  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url',
+  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url', 'fN', 'rN',
 ];
+
+// Largest decimal count fN / rN accept.
+const MAX_DECIMALS = 20;
+
+// fN: the number rounded DOWN to N decimals (f0 is floor); rN: rounded to the nearest (half away from zero). The
+// result always has exactly N decimals (r2 of 12.5 is 12.50). Floating-point noise is removed first, so 1.15 with f2
+// is 1.15, not 1.14. Text that is not a number is returned unchanged.
+function toDecimals(text: string, decimals: number, round: boolean): string {
+  const trimmed = text.trim();
+  if (trimmed === '' || !/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(trimmed)) return text;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return text;
+  const scale = Math.pow(10, decimals);
+  const scaled = Number((value * scale).toPrecision(15));
+  const whole = round ? Math.sign(scaled) * Math.round(Math.abs(scaled)) : Math.floor(scaled);
+  const result = whole / scale;
+  return (result === 0 ? 0 : result).toFixed(decimals);
+}
 
 // Convert text to CASE (see the syntax guide for what each does). Returns null for an unknown CASE.
 export function applyCase(text: string, mode: string): string | null {
+  const decimals = /^([fr])(\d+)$/i.exec(mode.trim());
+  if (decimals) {
+    const n = Number(decimals[2]);
+    return n > MAX_DECIMALS ? null : toDecimals(text, n, decimals[1].toLowerCase() === 'r');
+  }
   switch (mode.trim().toLowerCase()) {
     case 'upper':
       return text.toUpperCase();

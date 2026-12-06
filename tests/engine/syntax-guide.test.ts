@@ -47,6 +47,7 @@ const cases: [string, string, string, ProductData[]?, ('product' | 'selection')?
   ['9. case kebab', '{{ #case=kebab }}Blue Mug Name{{/case}}', 'blue-mug-name'],
   ['9. case csv', '{{ #case=csv }}Mug, Blue (12 oz){{/case}},{{ #case=csv }}MUG-1{{/case}}', '"Mug, Blue (12 oz)",MUG-1'],
   ['9. case json', '{"title": "{{ #case=json }}12" Ruler{{/case}}"}', '{"title": "12\\" Ruler"}'],
+  ['9. case f2', '{{ #case=f2 }}{{ = 10/3 }}{{/case}}', '3.33'],
   ['9. case url', 'https://example.com/search?q={{ #case=url }}Blue Mug & Co{{/case}}', 'https://example.com/search?q=Blue%20Mug%20%26%20Co'],
   ['9. strip symbol', "{{ #strip=symbol }}It's a: test; x-y{{/strip}}", 'Its a test xy'],
   ['9. strip number', '{{ #strip=number }}SKU-123{{/strip}}', 'SKU-'],

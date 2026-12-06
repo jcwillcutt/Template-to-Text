@@ -200,6 +200,7 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
   (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
   copy, which made its label visible.
+* **Preview, errors, decimals:** the editor Preview is built only while its popup is open (300 ms after the last edit); download and Preview errors show their reason; equation results drop floating-point noise (15 significant digits) and a division by zero shows a marker (still FALSE inside conditions); `#case=fN` rounds down and `#case=rN` rounds to N decimals.
 * **Unrecognized function warning:** the template editor and the global-variable editor list any `{{ #name }}` / `{{ /name }}` tag the engine does not know (a typo such as `#cas`, or `#if` without `=`), since such tags are printed as plain text (`unrecognizedFunctions` in `parse.ts`).
 * **Output escaping** is part of `{{ #case=... }}`: `csv` (quotes only when needed), `csv-quoted`, `tsv`, `json`, `html`, `xml`, `url` (syntax guide section 9).
 * **`{{ #ifelse=COND }}`** (else-if) is available inside `#if` blocks, any number of times, closed by the one `{{ /if }}` (syntax guide section 7; `tests/engine/ifelse.test.ts`).
