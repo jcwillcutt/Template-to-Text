@@ -62,6 +62,9 @@ export interface IfNode {
   // contains an unresolved-variable marker.
   condText: string;
   then: Node[];
+  // `{{ #ifelse=COND }}` branches, in order, tried after `cond` and before `otherwise`. Kept as a flat list (not nested
+  // ifs) so a chain can be any length.
+  elseIfs?: { cond: Cond; condText: string; then: Node[] }[];
   otherwise: Node[] | null;
 }
 
@@ -85,6 +88,19 @@ export interface ReplaceNode {
   k: 'replace';
   search: Node[];
   replacement: Node[];
+  body: Node[];
+}
+
+// `{{ #case=MODE }}...{{/case}}` and `{{ #strip=TYPE }}...{{/strip}}`: the option is an inline expression.
+export interface CaseNode {
+  k: 'case';
+  mode: Node[];
+  body: Node[];
+}
+
+export interface StripNode {
+  k: 'strip';
+  type: Node[];
   body: Node[];
 }
 
@@ -176,6 +192,8 @@ export type Node =
   | ChopNode
   | RepeatNode
   | ReplaceNode
+  | CaseNode
+  | StripNode
   | IndexNode
   | InsertNode
   | WhileNode

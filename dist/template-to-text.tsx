@@ -38,6 +38,12 @@ interface ProductData {
   note: string;
 }
 type FileBreak = 'selection' | 'object' | 'product' | 'note' | 'variant';
+interface TemplateFolder {
+  id: string;
+  name: string;
+  pinned?: boolean;
+  pinnedAt?: number | null;
+}
 interface TemplateData {
   id: string;
   title: string;
@@ -46,6 +52,8 @@ interface TemplateData {
   pinned: boolean;
   pinnedAt: number | null;
   fileBreak: FileBreak | null;
+  folderIds?: string[];
+  onMain?: boolean;
   mergeCondition: string;
 }
 type BulkSelectMode = 'shown' | 'in-stock';
@@ -140,8 +148,34 @@ const TEMPLATES_READ_QUERY = `query ReadTemplates {
         `shard${index}: metafield(namespace: "${TEMPLATE_NAMESPACE}", key: "${key}") { value }`,
     ).join('\n    ')}
     legacy: metafield(namespace: "${LEGACY_NAMESPACE}", key: "${LEGACY_KEY}") { value }
+    folders: metafield(namespace: "${TEMPLATE_NAMESPACE}", key: "template_folders") { value }
   }
 }`;
+const FOLDERS_KEY = 'template_folders';
+function generateFolderId(): string {
+  return `folder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+function parseFolders(rawValue: any): TemplateFolder[] {
+  if (rawValue == null || rawValue === '') return [];
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (!Array.isArray(parsed)) return [];
+    const list: TemplateFolder[] = [];
+    for (const item of parsed) {
+      if (item && typeof item.name === 'string') {
+        list.push({
+          id: typeof item.id === 'string' && item.id ? item.id : generateFolderId(),
+          name: item.name,
+          pinned: item.pinned === true,
+          pinnedAt: typeof item.pinnedAt === 'number' && Number.isFinite(item.pinnedAt) ? item.pinnedAt : null,
+        });
+      }
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
 const TEMPLATES_WRITE_MUTATION = `mutation WriteTemplates($metafields: [MetafieldsSetInput!]!) {
   metafieldsSet(metafields: $metafields) {
     metafields { id value }
@@ -466,6 +500,15 @@ const FILE_BREAK_LABELS: Record<FileBreak, string> = {
   note: 'Note',
   variant: 'Variant',
 };
+function storedFolderIds(entry: any): { folderIds?: string[]; onMain?: boolean } {
+  const ids: string[] = Array.isArray(entry?.folderIds)
+    ? entry.folderIds.filter((x: any) => typeof x === 'string' && x !== '')
+    : typeof entry?.folderId === 'string' && entry.folderId
+      ? [entry.folderId]
+      : [];
+  if (ids.length === 0) return {};
+  return { folderIds: Array.from(new Set(ids)), ...(typeof entry?.onMain === 'boolean' ? { onMain: entry.onMain } : {}) };
+}
 function mapStoredTemplate(entry: any): TemplateData {
   const title = typeof entry?.title === 'string' ? entry.title : '';
   const body = typeof entry?.body === 'string' ? entry.body : '';
@@ -486,6 +529,7 @@ function mapStoredTemplate(entry: any): TemplateData {
         : null,
     fileBreak,
     mergeCondition: typeof entry?.mergeCondition === 'string' ? entry.mergeCondition : '',
+    ...storedFolderIds(entry),
   };
 }
 function serializeTemplateEntry(t: TemplateData): string {
@@ -498,6 +542,9 @@ function serializeTemplateEntry(t: TemplateData): string {
     pinnedAt: t.pinned === true ? (t.pinnedAt ?? null) : null,
     fileBreak: t.fileBreak,
     mergeCondition: t.mergeCondition,
+    ...(t.folderIds && t.folderIds.length > 0
+      ? { folderIds: t.folderIds, ...(typeof t.onMain === 'boolean' ? { onMain: t.onMain } : {}) }
+      : {}),
   });
 }
 function serializeTemplates(list: TemplateData[]): string {
@@ -588,11 +635,13 @@ function globalVarBodyPreview(body: string): string {
 function formatSelectionCount(variantCount: number, noteCount: number): string {
   return noteCount === 0 ? `(${variantCount})` : `(${variantCount}/${noteCount})`;
 }
-function adminProductUrl(productId: string, primaryDomain: string): string | null {
-  if (!primaryDomain) return null;
+function formatSelectedSummary(variantCount: number, noteCount: number, templateCount: number): string {
+  return `(${noteCount === 0 ? variantCount : `${variantCount}/${noteCount}`}|${templateCount})`;
+}
+function adminProductUrl(productId: string, _primaryDomain?: string): string | null {
   const match = /\/Product\/(\d+)$/.exec(productId);
   if (!match) return null;
-  return `https://${primaryDomain}/admin/products/${match[1]}`;
+  return `shopify://admin/products/${match[1]}`;
 }
 function slugify(input: string): string {
   const s = input
@@ -623,7 +672,16 @@ function globalUndefinedMarker(name: string): string {
   return `[[ no global variable named "${name}" is defined -- add one in Settings under Global Vars ]]`;
 }
 function globalNotExpandedMarker(name: string): string {
-  return `[[ global variable "${name}" was not expanded here -- a global cannot reference another global yet ]]`;
+  return `[[ global variable "${name}" was not expanded here -- write it as exactly the global name between double curly braces, with nothing else inside ]]`;
+}
+function globalBracesMarker(name: string): string {
+  return `[[ global variable "${name}" has unbalanced double curly braces -- fix it in Settings under Global Vars ]]`;
+}
+function globalLimitMarker(name: string): string {
+  return `[[ global variable "${name}" was not expanded -- too many nested expansions, it probably refers to itself ]]`;
+}
+function unknownOptionMarker(tag: string, value: string, options: string[]): string {
+  return `[[ unknown ${tag} option "${value}" -- use one of: ${options.join(', ')} ]]`;
 }
 const RESERVED_ASSIGNMENT_NAMES = new Set([
   'length',
@@ -714,12 +772,30 @@ function templateNeedsSelectionObjects(body: string): boolean {
 }
 const GLOBAL_PREFIX = '$global:';
 const GLOBAL_READ_REGEX = /\{\{\s*\$global:([^\s{}.=<>!&|,()]+)\s*\}\}/g;
+const GLOBAL_MAX_EXPANSIONS = 2000;
+const GLOBAL_MAX_CHARS = 2000000;
+const GLOBAL_MAX_MS = 2000;
 function spliceGlobalVariables(body: string, globalBodiesByTitle: Record<string, string>): string {
-  return body.replace(GLOBAL_READ_REGEX, (_match: string, name: string) =>
-    Object.prototype.hasOwnProperty.call(globalBodiesByTitle, name)
-      ? globalBodiesByTitle[name]
-      : globalUndefinedMarker(name),
-  );
+  const started = Date.now();
+  let expansions = 0;
+  let stopped = false;
+  const balanced: Record<string, boolean> = {};
+  let text = body;
+  for (;;) {
+    let changed = false;
+    text = text.replace(GLOBAL_READ_REGEX, (_match: string, name: string) => {
+      if (!Object.prototype.hasOwnProperty.call(globalBodiesByTitle, name)) return globalUndefinedMarker(name);
+      if (!stopped && (expansions >= GLOBAL_MAX_EXPANSIONS || Date.now() - started > GLOBAL_MAX_MS)) stopped = true;
+      if (stopped) return globalLimitMarker(name);
+      if (balanced[name] === undefined) balanced[name] = bracesBalanced(globalBodiesByTitle[name]);
+      if (!balanced[name]) return globalBracesMarker(name);
+      expansions += 1;
+      changed = true;
+      return globalBodiesByTitle[name];
+    });
+    if (!changed) return text;
+    if (text.length > GLOBAL_MAX_CHARS) stopped = true;
+  }
 }
 const BACKSLASH = String.fromCharCode(92);
 const WS = BACKSLASH + 's*';
@@ -790,6 +866,23 @@ function findMatchingClose(text: string, openIndex: number): number {
     i += 1;
   }
   return -1;
+}
+function bracesBalanced(text: string): boolean {
+  let depth = 0;
+  let i = 0;
+  while (i < text.length - 1) {
+    if (text[i] === '{' && text[i + 1] === '{') {
+      depth += 1;
+      i += 2;
+    } else if (text[i] === '}' && text[i + 1] === '}') {
+      if (depth === 0) return false;
+      depth -= 1;
+      i += 2;
+    } else {
+      i += 1;
+    }
+  }
+  return depth === 0;
 }
 function scanTopLevel(text: string, onChar: (i: number, depth: number) => boolean): number {
   let depth = 0;
@@ -1162,6 +1255,140 @@ function applyInsert(
     beforeChars.slice(0, splitAt).join('') + inner + beforeChars.slice(splitAt).join('') + after
   );
 }
+const isUpperChar = (c: string): boolean => c.toLowerCase() !== c && c.toUpperCase() === c;
+const isLowerChar = (c: string): boolean => c.toUpperCase() !== c && c.toLowerCase() === c;
+const isDigitChar = (c: string): boolean => (c >= '0' && c <= '9') || (c >= '\uff10' && c <= '\uff19');
+const isSpaceChar = (c: string): boolean => /\s/.test(c);
+function isLetterChar(c: string): boolean {
+  if (c.toLowerCase() !== c.toUpperCase()) return true;
+  const code = c.charCodeAt(0);
+  return (
+    code === 0xaa || code === 0xb5 || code === 0xba ||
+    (code >= 0x0590 && code <= 0x06ff) ||
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af)
+  );
+}
+function isSymbolChar(c: string): boolean {
+  const code = c.codePointAt(0) as number;
+  if (code < 0x80) {
+    return (code >= 0x21 && code <= 0x2f) || (code >= 0x3a && code <= 0x40) || (code >= 0x5b && code <= 0x60) || (code >= 0x7b && code <= 0x7e);
+  }
+  if (code >= 0xa1 && code <= 0xbf) return [0xaa, 0xb2, 0xb3, 0xb5, 0xb9, 0xba, 0xbc, 0xbd, 0xbe].indexOf(code) === -1;
+  if (code === 0xd7 || code === 0xf7) return true;
+  if (code >= 0x2010 && code <= 0x2bff) return true;
+  if (code >= 0x3001 && code <= 0x303f) return true;
+  if (code >= 0xfe30 && code <= 0xfe6f) return true;
+  if ((code >= 0xff01 && code <= 0xff0f) || (code >= 0xff1a && code <= 0xff20) || (code >= 0xff3b && code <= 0xff40) || (code >= 0xff5b && code <= 0xff65)) return true;
+  return code >= 0x1f000;
+}
+const ASCII_FOLD: Record<string, string> = {
+  '\u00df': 'ss', '\u00e6': 'ae', '\u00c6': 'AE', '\u0153': 'oe', '\u0152': 'OE', '\u00f8': 'o', '\u00d8': 'O', '\u0111': 'd', '\u0110': 'D', '\u0142': 'l', '\u0141': 'L',
+  '\u00fe': 'th', '\u00de': 'TH', '\u00f0': 'd', '\u00d0': 'D', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2013': '-', '\u2014': '-', '\u2026': '...', '\u00a0': ' ',
+};
+function stripAccents(text: string): string {
+  return typeof text.normalize === 'function' ? text.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : text;
+}
+function toAscii(text: string): string {
+  let out = '';
+  for (const c of Array.from(stripAccents(text))) {
+    if (Object.prototype.hasOwnProperty.call(ASCII_FOLD, c)) out += ASCII_FOLD[c];
+    else if (c.codePointAt(0)! < 0x80) out += c;
+  }
+  return out;
+}
+function words(text: string): string[] {
+  return stripAccents(text)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter((w) => w !== '');
+}
+const capitalize = (w: string): string => (w === '' ? w : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+function toCode39(text: string): string {
+  return toAscii(text)
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Z0-9\-.$/+%]/g, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+const CASE_MODES = [
+  'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
+];
+function applyCase(text: string, mode: string): string | null {
+  switch (mode.trim().toLowerCase()) {
+    case 'upper':
+      return text.toUpperCase();
+    case 'lower':
+      return text.toLowerCase();
+    case 'title':
+      return text.toLowerCase().replace(/(^|[\s\-/([_])([^\s\-/([_])/g, (_m, lead: string, ch: string) => lead + ch.toUpperCase());
+    case 'sentence':
+      return text.toLowerCase().replace(/(^\s*|[.!?]\s+|\n\s*)(\S)/g, (_m, lead: string, ch: string) => lead + ch.toUpperCase());
+    case 'swap':
+      return Array.from(text).map((c) => (isUpperChar(c) ? c.toLowerCase() : isLowerChar(c) ? c.toUpperCase() : c)).join('');
+    case 'camel': {
+      const w = words(text);
+      return w.length === 0 ? '' : w[0].toLowerCase() + w.slice(1).map(capitalize).join('');
+    }
+    case 'pascal':
+      return words(text).map(capitalize).join('');
+    case 'snake':
+      return words(text).join('_').toLowerCase();
+    case 'kebab':
+      return words(text).join('-').toLowerCase();
+    case 'constant':
+      return words(text).join('_').toUpperCase();
+    case 'code-39':
+    case 'code39':
+      return toCode39(text);
+    case 'ascii':
+      return toAscii(text);
+    default:
+      return null;
+  }
+}
+const STRIP_TYPES = [
+  'upper', 'lower', 'number', 'symbol', 'letter', 'space', 'extra-space', 'newline', 'accent', 'non-ascii', 'html',
+];
+const dropWhere = (text: string, drop: (c: string) => boolean): string => Array.from(text).filter((c) => !drop(c)).join('');
+function applyStrip(text: string, type: string): string | null {
+  switch (type.trim().toLowerCase()) {
+    case 'upper':
+      return dropWhere(text, isUpperChar);
+    case 'lower':
+      return dropWhere(text, isLowerChar);
+    case 'number':
+      return dropWhere(text, isDigitChar);
+    case 'symbol':
+      return dropWhere(text, isSymbolChar);
+    case 'letter':
+      return dropWhere(text, isLetterChar);
+    case 'space':
+      return dropWhere(text, isSpaceChar);
+    case 'extra-space':
+      return text.replace(/\s+/g, ' ').trim();
+    case 'newline':
+      return text.replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+    case 'accent':
+      return stripAccents(text);
+    case 'non-ascii':
+      return dropWhere(text, (c) => (c.codePointAt(0) as number) > 0x7e && c !== '\u00a0').replace(/\u00a0/g, ' ');
+    case 'html':
+      return text
+        .replace(/<[^>]*>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&');
+    default:
+      return null;
+  }
+}
 function breakLineIntoRows(line: string, maxChars: number, maxWraps: number): string[] {
   if (line.length <= maxChars) {
     return [line];
@@ -1427,6 +1654,13 @@ function buildZipBase64(entries: ZipEntry[]): string {
   full.set(endBytes, pos);
   return base64FromBytes(full);
 }
+function singleFileDataUrl(content: string): string {
+  return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
+}
+function zipNameForFile(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  return `${dot > 0 ? fileName.slice(0, dot) : fileName}.zip`;
+}
 function formatTimestamp(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
   return (
@@ -1582,6 +1816,7 @@ const VARIANT_FIELD_TOKENS: { token: string; label: string }[] = VARIANT_FIELD_D
 const FOREACH_BLOCK =
   '{{#selection.foreach product, i=0}}\n{{ product.title }} , {{ product.handle }}\n{{/selection.foreach product}}';
 const IF_BLOCK = '{{ #if={{ =0 }} }}\n{{ /if }}';
+const IFELSE_BLOCK = '{{ #ifelse={{ =0 }} }}\n';
 const CHOP_BLOCK = '{{ #chop={{ {{j}}==3 }}, direction=L, j=1 }}\n{{/chop}}';
 const LENGTH_TOKEN = '{{ #length }}{{ product.title }}{{/length}}';
 const DATE_TOKEN = '{{ time=MM/dd/yyyy }}';
@@ -1590,6 +1825,8 @@ const DATE_TIME_TOKEN = '{{ time=MM/dd/yyyy h:mm tt }}';
 const WEEKDAY_DATE_TOKEN = '{{ time=dddd, MMMM d, yyyy }}';
 const REPEAT_BLOCK = '{{ #repeat=2, delineator= }}\n{{/repeat}}';
 const REPLACE_BLOCK = '{{ #replace=SEARCH, replacement=REPLACEMENT }}\n{{/replace}}';
+const CASE_BLOCK = '{{ #case=upper }}\n{{/case}}';
+const STRIP_BLOCK = '{{ #strip=symbol }}\n{{/strip}}';
 const WHILE_BLOCK = '{{ x = 1 }}\n{{ #while={{x}}<5 }}\n{{ x = {{ ={{x}}+1 }} }}\n{{/while}}';
 const INDEX_BLOCK = '{{ #index=0 }}\n{{/index}}';
 const INSERT_BLOCK = '{{ #insert=0, drop=FALSE }}\n{{/insert}}';
@@ -1642,6 +1879,7 @@ interface IfNode {
   cond: Cond;
   condText: string;
   then: Node[];
+  elseIfs?: { cond: Cond; condText: string; then: Node[] }[];
   otherwise: Node[] | null;
 }
 interface ChopNode {
@@ -1662,6 +1900,16 @@ interface ReplaceNode {
   k: 'replace';
   search: Node[];
   replacement: Node[];
+  body: Node[];
+}
+interface CaseNode {
+  k: 'case';
+  mode: Node[];
+  body: Node[];
+}
+interface StripNode {
+  k: 'strip';
+  type: Node[];
   body: Node[];
 }
 interface IndexNode {
@@ -1738,6 +1986,8 @@ type Node =
   | ChopNode
   | RepeatNode
   | ReplaceNode
+  | CaseNode
+  | StripNode
   | IndexNode
   | InsertNode
   | WhileNode
@@ -1943,14 +2193,41 @@ function parseInline(text: string): Node[] {
 }
 function numeric(expr: string): Node[] | null {
   const trimmed = expr.trim();
-  return trimmed === '' ? null : parseInline(trimmed);
+  return trimmed === '' ? null : parseFull(trimmed).root;
 }
 function operand(text: string): Operand {
-  const nodes = parseInline(text);
+  const nodes = parseFull(text).root;
   const constant = nodes.every((n) => n.k === 'text') ? nodes.map((n) => (n as { s: string }).s).join('') : null;
   return { nodes, constant };
 }
 const BAD: Cond = { c: 'bad' };
+function atomEnd(text: string, i: number, end: number): number {
+  const head = text.slice(i + 2, end - 2).replace(/^\s+/, '');
+  const opener = head[0] === '#' || head.startsWith('while=') ? OPENERS.find((o) => o.re.test(head)) : undefined;
+  if (!opener || head.trim() === '#else') return end;
+  let depth = 1;
+  let j = end;
+  while (j < text.length) {
+    const open = text.indexOf('{{', j);
+    if (open === -1) break;
+    const close = findMatchingClose(text, open);
+    if (close === -1) {
+      j = open + 1;
+      continue;
+    }
+    const inner = text.slice(open + 2, close - 2);
+    const h = inner.replace(/^\s+/, '');
+    const t = inner.trim();
+    if (t[0] === '/' && CLOSERS.some((c) => c.fam === opener.fam && c.re.test(t))) {
+      depth -= 1;
+      if (depth === 0) return close;
+    } else if ((h[0] === '#' || h.startsWith('while=')) && opener.re.test(h)) {
+      depth += 1;
+    }
+    j = close;
+  }
+  return end;
+}
 function scanStatic(text: string, visit: (i: number, depth: number) => boolean): number {
   let depth = 0;
   let i = 0;
@@ -1958,7 +2235,7 @@ function scanStatic(text: string, visit: (i: number, depth: number) => boolean):
     if (text[i] === '{' && text[i + 1] === '{') {
       const end = findMatchingClose(text, i);
       if (end !== -1) {
-        i = end;
+        i = atomEnd(text, i, end);
         continue;
       }
     }
@@ -1998,7 +2275,7 @@ function isFullyParenthesized(expr: string): boolean {
     if (expr[i] === '{' && expr[i + 1] === '{') {
       const end = findMatchingClose(expr, i);
       if (end !== -1) {
-        i = end;
+        i = atomEnd(expr, i, end);
         continue;
       }
     }
@@ -2052,7 +2329,7 @@ function makeToken(inner: string): Node {
   if (trimmed[0] === '#' || trimmed[0] === '/') return textNode('{{' + inner + '}}');
   if (trimmed === 'break') return { k: 'ctl', v: 2 };
   if (trimmed === 'skip') return { k: 'ctl', v: 1 };
-  if (trimmed[0] === '=') return { k: 'math', expr: parseInline(trimmed.slice(1)) };
+  if (trimmed[0] === '=') return { k: 'math', expr: parseFull(trimmed.slice(1)).root };
   if (LENGTH_PREFIX_REGEX.test(trimmed)) {
     return textNode(deprecatedSyntaxMarker('the length=STRING token is retired -- use {{ #length }}STRING{{ /length }} instead'));
   }
@@ -2073,6 +2350,8 @@ type Family =
   | 'chop'
   | 'repeat'
   | 'replace'
+  | 'case'
+  | 'strip'
   | 'while'
   | 'index'
   | 'insert'
@@ -2089,6 +2368,8 @@ const OPENERS: { re: RegExp; fam: Family }[] = [
   { re: /^#(?:chop|trim)=/, fam: 'chop' },
   { re: /^#repeat=/, fam: 'repeat' },
   { re: /^#replace=/, fam: 'replace' },
+  { re: /^#case=/, fam: 'case' },
+  { re: /^#strip=/, fam: 'strip' },
   { re: /^#?while=/, fam: 'while' },
   { re: /^#index=/, fam: 'index' },
   { re: /^#insert=/, fam: 'insert' },
@@ -2106,6 +2387,8 @@ const CLOSERS: { re: RegExp; fam: Family }[] = [
   { re: /^\/(?:chop|trim)$/, fam: 'chop' },
   { re: /^\/repeat$/, fam: 'repeat' },
   { re: /^\/replace$/, fam: 'replace' },
+  { re: /^\/case$/, fam: 'case' },
+  { re: /^\/strip$/, fam: 'strip' },
   { re: /^\/while$/, fam: 'while' },
   { re: /^\/index$/, fam: 'index' },
   { re: /^\/insert$/, fam: 'insert' },
@@ -2127,6 +2410,12 @@ interface Frame {
   kids: Node[];
   elseInner: string | null;
   elseKids: Node[] | null;
+  links?: { inner: string; params: string; kids: Node[] }[];
+}
+function frameTarget(frame: Frame): Node[] {
+  if (frame.elseKids) return frame.elseKids;
+  if (frame.links && frame.links.length > 0) return frame.links[frame.links.length - 1].kids;
+  return frame.kids;
 }
 function segmentsKV(raw: string, from = 0): { key: string; value: string }[] {
   const out: { key: string; value: string }[] = [];
@@ -2206,6 +2495,9 @@ function buildBlock(frame: Frame): Node {
   switch (fam) {
     case 'if': {
       const node: IfNode = { k: 'if', cond: parseCond(params), condText: params, then: kids, otherwise: frame.elseKids };
+      if (frame.links && frame.links.length > 0) {
+        node.elseIfs = frame.links.map((l) => ({ cond: parseCond(l.params), condText: l.params, then: l.kids }));
+      }
       return node;
     }
     case 'chop':
@@ -2235,6 +2527,10 @@ function buildBlock(frame: Frame): Node {
         body: kids,
       };
     }
+    case 'case':
+      return { k: 'case', mode: parseInline(params.trim()), body: kids };
+    case 'strip':
+      return { k: 'strip', type: parseInline(params.trim()), body: kids };
     case 'index':
       return { k: 'index', position: parseInline(params.trim()), body: kids };
     case 'insert': {
@@ -2282,17 +2578,21 @@ function parseFull(text: string): Compiled {
   const stack: Frame[] = [];
   const target = (): Node[] => {
     const top = stack[stack.length - 1];
-    return top ? (top.elseKids ?? top.kids) : root;
+    return top ? frameTarget(top) : root;
   };
   const targetOf = (idx: number): Node[] => {
     const f = stack[idx - 1];
-    return f ? (f.elseKids ?? f.kids) : root;
+    return f ? frameTarget(f) : root;
   };
   const unwind = (idx: number): void => {
     const frame = stack[idx];
     const into = targetOf(idx);
     pushNode(into, textNode('{{' + frame.openInner + '}}'));
     for (const n of frame.kids) pushNode(into, n);
+    for (const link of frame.links || []) {
+      pushNode(into, textNode('{{' + link.inner + '}}'));
+      for (const n of link.kids) pushNode(into, n);
+    }
     if (frame.elseKids) {
       pushNode(into, textNode('{{' + frame.elseInner + '}}'));
       for (const n of frame.elseKids) pushNode(into, n);
@@ -2312,6 +2612,16 @@ function parseFull(text: string): Compiled {
         if (top && top.fam === 'if' && top.elseKids === null) {
           top.elseKids = [];
           top.elseInner = inner;
+        } else {
+          pushNode(target(), textNode('{{' + inner + '}}'));
+        }
+        continue;
+      }
+      const ifelse = /^#ifelse=/.exec(head);
+      if (ifelse) {
+        const top = stack[stack.length - 1];
+        if (top && top.fam === 'if' && top.elseKids === null) {
+          (top.links = top.links || []).push({ inner, params: head.slice(ifelse[0].length), kids: [] });
         } else {
           pushNode(target(), textNode('{{' + inner + '}}'));
         }
@@ -2352,13 +2662,18 @@ function parseFull(text: string): Compiled {
 }
 function childSeqs(node: Node): Node[][] {
   switch (node.k) {
-    case 'if':
-      return node.otherwise ? [node.then, node.otherwise] : [node.then];
+    case 'if': {
+      const seqs = [node.then, ...(node.elseIfs || []).map((e) => e.then)];
+      if (node.otherwise) seqs.push(node.otherwise);
+      return seqs;
+    }
     case 'assign':
       return [node.value];
     case 'chop':
     case 'repeat':
     case 'replace':
+    case 'case':
+    case 'strip':
     case 'index':
     case 'insert':
     case 'while':
@@ -2384,6 +2699,7 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
     switch (node.k) {
       case 'if':
         node.then = flattenForeachInsideWhile(node.then, inWhile);
+        for (const e of node.elseIfs || []) e.then = flattenForeachInsideWhile(e.then, inWhile);
         if (node.otherwise) node.otherwise = flattenForeachInsideWhile(node.otherwise, inWhile);
         break;
       case 'assign':
@@ -2392,6 +2708,8 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
       case 'chop':
       case 'repeat':
       case 'replace':
+      case 'case':
+      case 'strip':
       case 'index':
       case 'insert':
       case 'while':
@@ -2425,8 +2743,19 @@ const cache = new Map<string, Compiled>();
 function compileTemplate(body: string, globalBodiesByTitle: Record<string, string>): Compiled {
   const referenced: [string, string][] = [];
   if (body.indexOf('$global:') !== -1) {
-    for (const name of Object.keys(globalBodiesByTitle)) {
-      if (body.indexOf(GLOBAL_PREFIX + name) !== -1) referenced.push([name, globalBodiesByTitle[name]]);
+    const names = Object.keys(globalBodiesByTitle);
+    const seen = new Set<string>();
+    const queue: string[] = [body];
+    while (queue.length > 0) {
+      const text = queue.pop() as string;
+      if (text.indexOf('$global:') === -1) continue;
+      for (const name of names) {
+        if (!seen.has(name) && text.indexOf(GLOBAL_PREFIX + name) !== -1) {
+          seen.add(name);
+          referenced.push([name, globalBodiesByTitle[name]]);
+          queue.push(globalBodiesByTitle[name]);
+        }
+      }
     }
   }
   const key = referenced.length === 0 ? body : body + '\u0000' + JSON.stringify(referenced);
@@ -2647,20 +2976,32 @@ function runSeq(nodes: Node[], from: number, ctx: Ctx, sc: Scope, numeric: boole
         if (node.v > ctx.ctl) ctx.ctl = node.v;
         break;
       case 'if': {
-        ctx.sawMarker = false;
-        let result = false;
-        try {
-          result = evalCond(node.cond, ctx, sc);
-        } catch {
-          result = false;
-        }
-        if (ctx.sawMarker) {
+        let chosen: Node[] | null | undefined = node.otherwise;
+        let failed = false;
+        const links = node.elseIfs || [];
+        for (let b = -1; b < links.length; b++) {
+          const cond = b < 0 ? node.cond : links[b].cond;
+          const condText = b < 0 ? node.condText : links[b].condText;
           ctx.sawMarker = false;
-          lv.out += evalNodes(parseInline(node.condText), 0, ctx, sc, false);
-        } else if (result) {
-          if (runSeq(node.then, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
-        } else if (node.otherwise) {
-          if (runSeq(node.otherwise, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
+          let result = false;
+          try {
+            result = evalCond(cond, ctx, sc);
+          } catch {
+            result = false;
+          }
+          if (ctx.sawMarker) {
+            ctx.sawMarker = false;
+            lv.out += evalNodes(parseInline(condText), 0, ctx, sc, false);
+            failed = true;
+            break;
+          }
+          if (result) {
+            chosen = b < 0 ? node.then : links[b].then;
+            break;
+          }
+        }
+        if (!failed && chosen) {
+          if (runSeq(chosen, 0, ctx, sc, false, lv, { nodes, next: n + 1, up })) return true;
         }
         break;
       }
@@ -2691,6 +3032,20 @@ function runSeq(nodes: Node[], from: number, ctx: Ctx, sc: Scope, numeric: boole
         const search = evalNodes(node.search, 0, ctx, sc, false).trim();
         const replacement = evalNodes(node.replacement, 0, ctx, sc, false).trim();
         lv.out += applyReplace(evalNodes(node.body, 0, ctx, sc, false), search, replacement);
+        break;
+      }
+      case 'case': {
+        const mode = evalNodes(node.mode, 0, ctx, sc, false).trim();
+        const body = evalNodes(node.body, 0, ctx, sc, false);
+        const converted = applyCase(body, mode);
+        lv.out += converted === null ? unknownOptionMarker('case', mode, CASE_MODES) : converted;
+        break;
+      }
+      case 'strip': {
+        const type = evalNodes(node.type, 0, ctx, sc, false).trim();
+        const body = evalNodes(node.body, 0, ctx, sc, false);
+        const stripped = applyStrip(body, type);
+        lv.out += stripped === null ? unknownOptionMarker('strip', type, STRIP_TYPES) : stripped;
         break;
       }
       case 'index': {
@@ -3181,6 +3536,90 @@ function yieldToBrowser(): Promise<void> {
     setTimeout(resolve, 0);
   });
 }
+type MultiDownloadMode = 'grouped' | 'alternate';
+interface MultiTemplateInput {
+  title: string;
+  body: string;
+  extension: string;
+  fileBreak: FileBreak | null;
+  mergeCondition: string;
+}
+interface Slot {
+  plan: number;
+  file: number;
+  folder: string;
+  prefix: string;
+}
+function planMultiTemplateDownload(
+  templates: MultiTemplateInput[],
+  products: ProductData[],
+  notes: SelectionEntry[],
+  primaryDomain: string,
+  now: Date,
+  globalBodiesByTitle: Record<string, string>,
+  mode: MultiDownloadMode,
+): FilePlan {
+  const timestamp = formatTimestamp(now);
+  const plans = templates
+    .map((t) => ({
+      type: t.fileBreak ?? 'unset',
+      plan: planOutputFiles(t.title, t.body, t.extension, products, notes, t.fileBreak, t.mergeCondition, primaryDomain, now, globalBodiesByTitle),
+    }))
+    .filter((p) => p.plan.count > 0);
+  const slots: Slot[] = [];
+  if (mode === 'grouped') {
+    plans.forEach((p, plan) => {
+      const folder = p.plan.zipName ? p.plan.zipName.replace(/\.zip$/i, '') + '/' : '';
+      for (let file = 0; file < p.plan.count; file++) slots.push({ plan, file, folder, prefix: '' });
+    });
+  } else {
+    const types: string[] = [];
+    for (const p of plans) if (types.indexOf(p.type) === -1) types.push(p.type);
+    for (const type of types) {
+      const members: number[] = [];
+      plans.forEach((p, i) => {
+        if (p.type === type) members.push(i);
+      });
+      const folder = types.length > 1 ? `${type}-${timestamp}/` : '';
+      const total = members.reduce((sum, m) => sum + plans[m].plan.count, 0);
+      const width = String(total).length;
+      let seq = 0;
+      const most = Math.max(...members.map((m) => plans[m].plan.count));
+      for (let file = 0; file < most; file++) {
+        for (const m of members) {
+          if (file >= plans[m].plan.count) continue;
+          seq += 1;
+          slots.push({ plan: m, file, folder, prefix: String(seq).padStart(width, '0') + '_' });
+        }
+      }
+    }
+  }
+  const used = new Set<string>();
+  const uniqueName = (name: string): string => {
+    if (!used.has(name)) {
+      used.add(name);
+      return name;
+    }
+    const dot = name.lastIndexOf('.');
+    const stem = dot > name.lastIndexOf('/') ? name.slice(0, dot) : name;
+    const ext = dot > name.lastIndexOf('/') ? name.slice(dot) : '';
+    let n = 1;
+    while (used.has(`${stem}_${n}${ext}`)) n += 1;
+    const unique = `${stem}_${n}${ext}`;
+    used.add(unique);
+    return unique;
+  };
+  return {
+    count: slots.length,
+    zipName: `multiple-templates-${timestamp}.zip`,
+    build: (index: number): ZipEntry => {
+      const slot = slots[index];
+      const entry = plans[slot.plan].plan.build(slot.file);
+      return { name: uniqueName(slot.folder + slot.prefix + entry.name), content: entry.content };
+    },
+    sourceIdsByIndex: slots.map((s) => plans[s.plan].plan.sourceIdsByIndex[s.file] || []),
+  };
+}
 const INSERT_PLACEHOLDER_TEXT = '{{ insert }}';
 function insertIntoText(prev: string, token: string): string {
   const placeholder = /\{\{\s*insert\s*\}\}/g;
@@ -3416,6 +3855,30 @@ function matchesSearchQuery(product: ProductData, raw: string): boolean {
   }
   return node === null ? true : matchesSearchNode(product, node);
 }
+function collectExactValues(node: SearchNode, out: string[]): void {
+  if (node.t === 'not') return;
+  if ('parts' in node) {
+    for (const part of node.parts) collectExactValues(part, out);
+    return;
+  }
+  if (node.t !== 'term') return;
+  if (node.field === null || node.field === 'sku' || node.field === 'barcode') {
+    const v = node.value.trim().toLowerCase();
+    if (v !== '') out.push(v);
+  }
+}
+function exactSearchValues(raw: string): string[] {
+  const node = parseSearchQuery(raw);
+  const out: string[] = [];
+  if (node) collectExactValues(node, out);
+  return out;
+}
+function variantMatchesSearch(variant: { sku: string | null; barcode: string | null }, values: string[]): boolean {
+  if (values.length === 0) return false;
+  const sku = (variant.sku || '').trim().toLowerCase();
+  const barcode = (variant.barcode || '').trim().toLowerCase();
+  return values.some((v) => (sku !== '' && sku === v) || (barcode !== '' && barcode === v));
+}
 const MAX_PASTED_TERMS = 50;
 const SEARCH_DEBOUNCE_MS = 350;
 function quoteSearchTerm(term: string): string {
@@ -3460,6 +3923,156 @@ function searchQueryForShopify(text: string): string {
 function productMatchesQuery(product: ProductData, rawQuery: string): boolean {
   return matchesSearchQuery(product, rawQuery);
 }
+const isInFolder = (t: TemplateData, folderId: string): boolean => (t.folderIds || []).includes(folderId);
+const isInMainList = (t: TemplateData, folders: TemplateFolder[]): boolean =>
+  !folders.some((f) => isInFolder(t, f.id)) || t.onMain === true;
+function withFolder(t: TemplateData, folderId: string): TemplateData {
+  if (isInFolder(t, folderId)) return t;
+  const hadFolders = (t.folderIds || []).length > 0;
+  return { ...t, folderIds: [...(t.folderIds || []), folderId], onMain: t.onMain ?? !hadFolders };
+}
+function withoutFolder(t: TemplateData, folderId: string): TemplateData {
+  if (!isInFolder(t, folderId)) return t;
+  const { folderIds, onMain: _onMain, ...rest } = t;
+  const left = (folderIds || []).filter((id) => id !== folderId);
+  return left.length > 0 ? { ...rest, folderIds: left, ...(typeof t.onMain === 'boolean' ? { onMain: t.onMain } : {}) } : rest;
+}
+function withMain(t: TemplateData, on: boolean): TemplateData {
+  return { ...t, onMain: on };
+}
+type TemplateSortMode = 'new-old' | 'old-new' | 'a-z' | 'z-a';
+type TemplateListItem =
+  | { kind: 'template'; tpl: TemplateData }
+  | { kind: 'folder'; folder: TemplateFolder; list: TemplateData[] };
+function orderTemplateList(
+  templates: TemplateData[],
+  folders: TemplateFolder[],
+  search: string,
+  sort: TemplateSortMode,
+): TemplateListItem[] {
+  const term = search.trim().toLowerCase();
+  const matched = !term
+    ? templates
+    : templates.filter(
+        (t) => t.title.toLowerCase().includes(term) || sanitizeExtension(t.extension).toLowerCase().includes(term),
+      );
+  const applySelectedSort = (list: TemplateData[]): TemplateData[] => {
+    const sorted = [...list];
+    if (sort === 'new-old') sorted.reverse();
+    else if (sort === 'a-z') sorted.sort((a, b) => a.title.localeCompare(b.title));
+    else if (sort === 'z-a') sorted.sort((a, b) => b.title.localeCompare(a.title));
+    return sorted;
+  };
+  const asTemplates = (list: TemplateData[]): TemplateListItem[] => list.map((tpl) => ({ kind: 'template', tpl }));
+  if (term) {
+    const members = (folder: TemplateFolder, from: TemplateData[]): TemplateData[] => {
+      const inside = from.filter((t) => isInFolder(t, folder.id));
+      const pinned = inside.filter((t) => t.pinned === true).sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
+      return [...pinned, ...applySelectedSort(inside.filter((t) => t.pinned !== true))];
+    };
+    const folderItems: TemplateListItem[] = [];
+    const shown = new Set<string>();
+    for (const folder of folders) {
+      const nameHit = folder.name.toLowerCase().includes(term);
+      const list = members(folder, nameHit ? templates : matched);
+      if (!nameHit && list.length === 0) continue;
+      folderItems.push({ kind: 'folder', folder, list });
+      for (const t of list) shown.add(t.id);
+    }
+    const rest = matched.filter((t) => !shown.has(t.id) && isInMainList(t, folders));
+    return [...folderItems, ...asTemplates(applySelectedSort(rest))];
+  }
+  const byPinTime = (a: { pinnedAt?: number | null }, b: { pinnedAt?: number | null }): number =>
+    (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
+  const rootTemplates = matched.filter((t) => isInMainList(t, folders));
+  const folderItem = (folder: TemplateFolder): TemplateListItem => {
+    const members = matched.filter((t) => isInFolder(t, folder.id));
+    const pinned = members.filter((t) => t.pinned === true).sort(byPinTime);
+    return { kind: 'folder', folder, list: [...pinned, ...applySelectedSort(members.filter((t) => t.pinned !== true))] };
+  };
+  const pinnedItems: { at: number | null | undefined; item: TemplateListItem }[] = [
+    ...rootTemplates
+      .filter((t) => t.pinned === true)
+      .map((tpl) => ({ at: tpl.pinnedAt, item: { kind: 'template', tpl } as TemplateListItem })),
+    ...folders.filter((f) => f.pinned === true).map((f) => ({ at: f.pinnedAt, item: folderItem(f) })),
+  ].sort((a, b) => byPinTime({ pinnedAt: a.at }, { pinnedAt: b.at }));
+  return [
+    ...pinnedItems.map((p) => p.item),
+    ...folders.filter((f) => f.pinned !== true).map(folderItem),
+    ...asTemplates(applySelectedSort(rootTemplates.filter((t) => t.pinned !== true))),
+  ];
+}
+interface ViewState {
+  v: 1;
+  search: string;
+  productIds: string[];
+  variantIds: Record<string, string[]>;
+  notes: Record<string, string>;
+  noteObjects: SelectionEntry[];
+  order: Record<string, number>;
+  templateIds: string[];
+  expandedFolderIds: string[];
+}
+const VIEW_STATE_KEY = 'view_state';
+const DOWNLOAD_MODE_KEY = 'download_mode';
+const SINGLE_FILE_ZIP_KEY = 'single_file_zip';
+function parseSingleFileAsZip(raw: unknown): boolean {
+  return raw !== false;
+}
+function parseDownloadMode(raw: unknown): 'grouped' | 'alternate' {
+  return raw === 'alternate' ? 'alternate' : 'grouped';
+}
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+function parseViewState(raw: unknown): ViewState | null {
+  const data = record(raw);
+  if (data.v !== 1) return null;
+  const variantIds: Record<string, string[]> = {};
+  for (const [id, ids] of Object.entries(record(data.variantIds))) variantIds[id] = strings(ids);
+  const notes: Record<string, string> = {};
+  for (const [id, text] of Object.entries(record(data.notes))) if (typeof text === 'string') notes[id] = text;
+  const order: Record<string, number> = {};
+  for (const [id, n] of Object.entries(record(data.order))) if (typeof n === 'number' && Number.isFinite(n)) order[id] = n;
+  const noteObjects: SelectionEntry[] = [];
+  if (Array.isArray(data.noteObjects)) {
+    for (const entry of data.noteObjects) {
+      const e = record(entry);
+      if (typeof e.id === 'string' && typeof e.note === 'string') noteObjects.push({ id: e.id, note: e.note });
+    }
+  }
+  return {
+    v: 1,
+    search: typeof data.search === 'string' ? data.search : '',
+    productIds: strings(data.productIds),
+    variantIds,
+    notes,
+    noteObjects,
+    order,
+    templateIds: strings(data.templateIds),
+    expandedFolderIds: strings(data.expandedFolderIds),
+  };
+}
+function buildViewState(input: Omit<ViewState, 'v'>): ViewState {
+  const keep = new Set(input.productIds);
+  const pick = <T,>(map: Record<string, T>): Record<string, T> => {
+    const out: Record<string, T> = {};
+    for (const id of Object.keys(map)) if (keep.has(id)) out[id] = map[id];
+    return out;
+  };
+  return {
+    v: 1,
+    search: input.search,
+    productIds: input.productIds,
+    variantIds: pick(input.variantIds),
+    notes: pick(input.notes),
+    noteObjects: input.noteObjects,
+    order: input.order,
+    templateIds: input.templateIds,
+    expandedFolderIds: input.expandedFolderIds,
+  };
+}
 const ITALIC_UPPER_BASE = 0x1d434;
 const ITALIC_LOWER_BASE = 0x1d44e;
 const ITALIC_SMALL_H = 0x210e;
@@ -3482,7 +4095,7 @@ function toItalic(str: string): string {
 }
 function selectionSignature(list: ProductData[], notes: SelectionEntry[] = []): string {
   return (
-    list.map((p) => `${p.id}::${p.note || ''}`).join('|') +
+    list.map((p) => `${p.id}::${p.note || ''}::${p.variants.map((v) => v.id).join(',')}`).join('|') +
     '#' +
     notes.map((n) => `${n.id}::${n.note}`).join('|')
   );
@@ -3683,10 +4296,10 @@ A condition with no comparison at all is just checked for "truthy" (non-empty,
 non-zero, and not literally FALSE or 0).
 
 Inside a condition (or an equation), a field or variable must be wrapped in its own
-{{ }}. Block tools such as {{ #length }}...{{/length}} are NOT run inside a condition:
-assign the result to a variable first, then test the variable.
-  {{ n = {{ #length }}{{ product.handle }}{{/length}} }}
-  {{ #if={{ n }} < 100 }}short{{ /if }}
+{{ }}. Block tools such as {{ #length }}...{{/length}} and {{ #replace }}...{{/replace}}
+work there too:
+  {{ #if={{ #length }}{{ product.handle }}{{/length}} < 100 }}short{{ /if }}
+  {{ = {{ #length }}{{ product.title }}{{/length}} * 2 }}
 
 
 7. IF / ELSE
@@ -3709,6 +4322,17 @@ Example:
   {{ /if }}
 
 {{ #else }} is optional. If blocks can be nested inside each other and inside loops.
+
+Else if -- {{ #ifelse=CONDITION }} adds another branch to an open {{ #if }}, tried in order after
+the first condition; the first TRUE branch is shown and the rest are skipped. Use it as many times
+as you need before the optional {{ #else }}; a single {{ /if }} closes the whole chain:
+  {{ #if={{ n }} >= 90 }}A
+  {{ #ifelse={{ n }} >= 80 }}B
+  {{ #ifelse={{ n }} >= 70 }}C
+  {{ #else }}F
+  {{ /if }}
+  -ifelse (bool expr, required): same rules as {{ #if }} (block tools and tokens work inside it)
+  !ifelse: only valid between an {{ #if }} and its {{ #else }}; anywhere else it is shown as text
 
 
 8. LOOPS
@@ -3827,6 +4451,50 @@ Replace -- substitute every occurrence of a substring in the inner content with 
   {{ #replace=aba, replacement=y }}ababab{{/replace}}
   --> ybab
 
+Case -- change the capitalization of the inner content:
+  -case (name, required): one of
+     upper      ALL CAPITALS            lower      all lower case
+     title      Each Word Capitalized   sentence   First word of each sentence capitalized
+     swap       upper becomes lower and lower becomes upper
+     camel      blueMugName             pascal     BlueMugName
+     snake      blue_mug_name           kebab      blue-mug-name
+     constant   BLUE_MUG_NAME
+     code-39    for Code 39 barcodes: upper case, leading/trailing spaces removed, each run of
+                spaces becomes one -, accents are folded (e becomes e), and every character a
+                Code 39 barcode cannot carry is removed (it carries A-Z 0-9 - . $ / + % only)
+     ascii      plain ASCII: accents folded, curly quotes and long dashes made plain, anything
+                else outside ASCII dropped
+  !case: an unknown name shows a visible error marker listing the choices
+  Ex:
+  {{ #case=upper }}{{ product.title }}{{/case}}
+  -->  BLUE MUG
+  {{ #case=code-39 }}  Blue Mug & Co's  {{/case}}
+  -->  BLUE-MUG-COS
+  {{ #case=kebab }}Blue Mug Name{{/case}}
+  -->  blue-mug-name
+
+Strip -- remove one kind of character from the inner content:
+  -strip (name, required): what to remove, one of
+     upper        upper case letters       lower       lower case letters
+     number       digits 0-9               letter      every letter
+     symbol       punctuation, currency, math and similar signs (apostrophes, colons,
+                  semicolons, dashes, ampersands, $, %, brackets ...) -- letters, digits and
+                  spaces are kept
+     space        every space, tab and line break
+     extra-space  runs of spaces/line breaks become one space, and both ends are trimmed
+     newline      line breaks become a single space, and both ends are trimmed
+     accent       accents removed, letters kept (e becomes e)
+     non-ascii    everything outside plain ASCII
+     html         HTML tags removed and the common entities (&amp; &lt; &gt; &quot; &nbsp;) decoded
+  !strip: an unknown name shows a visible error marker listing the choices
+  Ex:
+  {{ #strip=symbol }}It's a: test; x-y{{/strip}}
+  -->  Its a test xy
+  {{ #strip=number }}SKU-123{{/strip}}
+  -->  SKU-
+  {{ #case=code-39 }}{{ #strip=symbol }}{{ product.title }}{{/strip}}{{/case}}
+  -->  BLUE-MUG   (blocks nest: the inner one runs first)
+
 Index -- one character of the inner content, by position:
   -index (int, required): 0-based position; negative counts back from the end (-1 is the
    last character)
@@ -3941,9 +4609,23 @@ a global's value can itself contain other tokens, loops, if-blocks, anything a t
 Global variables are READ-ONLY inside a template: {{ $global:NAME = VALUE }} does nothing but show
 an error marker. Change a global's value on its own Settings page, not from inside a template.
 
-A global's own Value cannot reference another global (no global-to-global chaining, yet) -- doing
-so shows an error marker rather than expanding. A NAME that doesn't match any defined global also
-shows an error marker rather than silently rendering nothing, so a typo is easy to spot.
+A global's own Value can use other globals, to any depth: {{ $global:NAME }} inside a global is
+expanded the same way. A global may also be used anywhere a token can be -- inside an {{ #if }}
+condition, inside the options or the content of a function, inside an equation:
+  {{ #if={{ #length }}{{ $global:code }}{{/length}} > 10 }}long{{ #else }}short{{ /if }}
+  {{ #case=upper }}{{ $global:title }}{{/case}}
+
+Safety limit: a global that uses itself (directly, or through other globals) would expand forever,
+so expansion stops after 2000 expansions, about 2 MB of text or about 2 seconds, and each
+reference still unexpanded shows a visible error marker instead.
+
+A NAME that doesn't match any defined global shows an error marker rather than silently rendering
+nothing, so a typo is easy to spot.
+
+Every {{ must have its }}: a global (or template) with an opening pair of double curly braces and
+no closing pair, or a stray closing pair, would close the tag around it when expanded and eat the
+text next to it. A global like that is replaced by an error marker, and the editors for globals
+and templates show a warning while you type.
 
 Example: a global titled "signature" with value "Thanks for shopping with us!" -- referencing
 {{ $global:signature }} in any template outputs "Thanks for shopping with us!" wherever it's placed.
@@ -4003,7 +4685,7 @@ QUICK REFERENCE
 {{ x = VALUE }}  {{ x }}                {{ = EXPR }}
 {{ $x = VALUE }}  {{ $x }}              (collision-safe variable form)
 {{ $global:NAME }}                      (read-only, defined in Settings > Global Vars)
-{{ #if=COND }} ... {{ #else }} ... {{ /if }}
+{{ #if=COND }} ... {{ #ifelse=COND }} ... {{ #else }} ... {{ /if }}
 {{ #variants.foreach v, l=0 }} ... {{/variants.foreach}}
 {{ #tags.foreach tag, i=0 }} ... {{/tags.foreach}}
 {{ #metafields.foreach mf, i=0 }} ... {{/metafields.foreach}}
@@ -4013,6 +4695,8 @@ QUICK REFERENCE
 {{ #chop=COND, direction=L, j=0 }} ... {{/chop}}
 {{ #repeat=N, delineator=X }} ... {{/repeat}}
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
+{{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
+{{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}
 {{ #wrap=N, min_wraps=0, max_wraps=0, hard=FALSE, delineator=X}} ... {{/wrap}}
@@ -4128,8 +4812,19 @@ function Extension() {
   const [templateSort, setTemplateSort] = useState<'new-old' | 'old-new' | 'a-z' | 'z-a'>(
     'new-old',
   );
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [templateFolders, setTemplateFolders] = useState<TemplateFolder[]>([]);
+  const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([]);
+  const [folderModalId, setFolderModalId] = useState<string | null>(null);
+  const [folderNameDraft, setFolderNameDraft] = useState<string>('');
+  const [movingTemplateId, setMovingTemplateId] = useState<string | null>(null);
+  const [pendingDeleteFolderId, setPendingDeleteFolderId] = useState<string | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
+  const [downloadMode, setDownloadMode] = useState<MultiDownloadMode>('grouped');
+  const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
+  const [reorderMode, setReorderMode] = useState<boolean>(false);
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
+  const templateWasSelectedRef = useRef<boolean>(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinningId, setPinningId] = useState<string | null>(null);
@@ -4186,9 +4881,9 @@ function Extension() {
     () => selectedProductList.reduce((sum: number, p: ProductData) => sum + p.variants.length, 0),
     [selectedProductList],
   );
-  const selectedTemplate = useMemo(
-    () => templates.find((t) => t.id === selectedTemplateId) || null,
-    [templates, selectedTemplateId],
+  const selectedTemplates = useMemo(
+    () => templates.filter((t) => selectedTemplateIds.includes(t.id)),
+    [templates, selectedTemplateIds],
   );
   const pendingDeleteTemplate = useMemo(
     () => templates.find((t: TemplateData) => t.id === pendingDeleteId) || null,
@@ -4203,19 +4898,10 @@ function Extension() {
   }, [globalVars]);
   const displayedProducts = useMemo<ProductData[]>(() => {
     const term = appliedSearch.trim();
-    if (term === '') {
+    if (term === '' || products.length > 0) {
       return products;
     }
-    const loadedList = Object.values(allLoadedProducts);
-    const result: ProductData[] = [...products];
-    const seen = new Set(result.map((p) => p.id));
-    for (const p of loadedList) {
-      if (!seen.has(p.id) && productMatchesQuery(p, term)) {
-        seen.add(p.id);
-        result.push(p);
-      }
-    }
-    return result;
+    return Object.values(allLoadedProducts).filter((p) => productMatchesQuery(p, term));
   }, [products, allLoadedProducts, appliedSearch]);
   const readTemplatesFromShop = async (): Promise<{
     list: TemplateData[];
@@ -4232,6 +4918,7 @@ function Extension() {
     if (typeof shop?.primaryDomain?.host === 'string') {
       setPrimaryDomain(shop.primaryDomain.host);
     }
+    setTemplateFolders(parseFolders(shop?.folders?.value));
     const shardValues = SHARD_KEYS.map((_key, index) => shop?.[`shard${index}`]?.value);
     let anyUnparseable = false;
     const merged: TemplateData[] = [];
@@ -4320,6 +5007,38 @@ function Extension() {
     }
     return nextList;
   };
+  const mutateFolders = async (
+    mutate: (current: TemplateFolder[]) => TemplateFolder[],
+    setError: (msg: string) => void,
+  ): Promise<TemplateFolder[] | null> => {
+    const ownerId = await ensureShopId(setError);
+    if (!ownerId) return null;
+    try {
+      const { data, errors: readErrors } = await shopify.query(GLOBALS_READ_QUERY, {
+        variables: { ns: TEMPLATE_NAMESPACE, key: FOLDERS_KEY },
+      });
+      if (readErrors?.length) {
+        setError(readErrors.map((e: any) => e.message).join(', '));
+        return null;
+      }
+      const next = mutate(parseFolders(data?.shop?.globals?.value));
+      const { data: writeData, errors: writeErrors } = await shopify.query(TEMPLATES_WRITE_MUTATION, {
+        variables: {
+          metafields: [{ ownerId, namespace: TEMPLATE_NAMESPACE, key: FOLDERS_KEY, type: 'json', value: JSON.stringify(next) }],
+        },
+      });
+      const message = formatGraphQLErrors(writeErrors, writeData?.metafieldsSet?.userErrors);
+      if (message) {
+        setError(message);
+        return null;
+      }
+      setTemplateFolders(next);
+      return next;
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save folders.');
+      return null;
+    }
+  };
   const mutateHistory = async (
     mutate: (current: SelectionEntry[]) => SelectionEntry[],
   ): Promise<void> => {
@@ -4393,10 +5112,10 @@ function Extension() {
       return null;
     }
   };
-  const rememberProducts = (list: ProductData[]): void => {
+  const rememberProducts = (list: ProductData[], replaceExisting = false): void => {
     if (list.length === 0) return;
     const { byId, order } = loadedProductsRef.current;
-    const freshProducts = list.filter((p) => !byId[p.id]);
+    const freshProducts = replaceExisting ? list : list.filter((p) => !byId[p.id]);
     const nextById = { ...byId };
     const nextOrder = [...order];
     for (const p of list) {
@@ -4429,6 +5148,7 @@ function Extension() {
     cursor: string | null,
     direction: 'forward' | 'backward',
     query: string,
+    replaceCached = false,
   ): Promise<void> => {
     const requestKey = `${direction}|${cursor ?? ''}|${query.trim()}`;
     if (productRequestRef.current.pendingKey === requestKey) {
@@ -4459,7 +5179,7 @@ function Extension() {
         const pageProducts: ProductData[] = data.products.edges.map((e: any) => mapProduct(e.node));
         setProducts(pageProducts);
         setProductPageInfo(data.products.pageInfo);
-        rememberProducts(pageProducts);
+        rememberProducts(pageProducts, replaceCached);
       }
     } catch (err: any) {
       if (productRequestRef.current.token === requestToken) {
@@ -4561,14 +5281,91 @@ function Extension() {
       return null;
     }
   };
+  const [viewStateLoaded, setViewStateLoaded] = useState<boolean>(false);
   useEffect(() => {
     const init = async (): Promise<void> => {
+      try {
+        setDownloadMode(parseDownloadMode(await shopify.storage.get(DOWNLOAD_MODE_KEY)));
+        setSingleFileAsZip(parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY)));
+      } catch {
+      }
+      let saved: ViewState | null = null;
+      try {
+        saved = parseViewState(await shopify.storage.get(VIEW_STATE_KEY));
+      } catch {
+        saved = null;
+      }
+      const startSearch = saved ? saved.search : '';
+      const startQuery = searchQueryForShopify(startSearch);
+      if (saved) {
+        setProductSearch(startSearch);
+        setAppliedSearch(startQuery);
+        setSelectedTemplateIds(saved.templateIds);
+        setExpandedFolderIds(saved.expandedFolderIds);
+      }
       await fetchTemplates();
-      await fetchProducts(null, 'forward', '');
+      await fetchProducts(null, 'forward', startQuery);
+      if (saved && saved.productIds.length > 0) {
+        try {
+          const { products: restored } = await loadProductsByIds(saved.productIds, true);
+          const byId: Record<string, ProductData> = {};
+          for (const p of restored) byId[p.id] = p;
+          const kept = saved.productIds.filter((id) => byId[id]);
+          const picked: Record<string, ProductData> = {};
+          for (const id of kept) picked[id] = byId[id];
+          setSelectedProducts(picked);
+          const variants: Record<string, string[]> = {};
+          const notes: Record<string, string> = {};
+          for (const id of kept) {
+            if (saved.variantIds[id] && saved.variantIds[id].length > 0) variants[id] = saved.variantIds[id];
+            if (saved.notes[id]) notes[id] = saved.notes[id];
+          }
+          setSelectedVariantIds(variants);
+          setProductNotes(notes);
+        } catch {
+        }
+      }
+      if (saved) {
+        setNoteObjects(saved.noteObjects);
+        setCurrentSelectionOrderIndex(saved.order);
+        currentSelectionOrderCounter.current = Math.max(0, ...Object.values(saved.order));
+      }
+      setViewStateLoaded(true);
       await loadSelections();
     };
     init();
   }, []);
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    const timer = setTimeout(() => {
+      const state = buildViewState({
+        search: productSearch,
+        productIds: Object.keys(selectedProducts),
+        variantIds: selectedVariantIds,
+        notes: productNotes,
+        noteObjects,
+        order: currentSelectionOrderIndex,
+        templateIds: selectedTemplateIds,
+        expandedFolderIds,
+      });
+      try {
+        const written = shopify.storage.set(VIEW_STATE_KEY, state);
+        if (written && typeof written.catch === 'function') written.catch(() => undefined);
+      } catch {
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [
+    viewStateLoaded,
+    productSearch,
+    selectedProducts,
+    selectedVariantIds,
+    productNotes,
+    noteObjects,
+    currentSelectionOrderIndex,
+    selectedTemplateIds,
+    expandedFolderIds,
+  ]);
   const applySearchNow = (text: string): void => {
     if (searchTimerRef.current !== null) {
       clearTimeout(searchTimerRef.current);
@@ -4580,6 +5377,11 @@ function Extension() {
   };
   const runSearch = (): void => {
     applySearchNow(productSearch);
+  };
+  const clearSearch = (): void => {
+    setSearchNotice(null);
+    setProductSearch('');
+    applySearchNow('');
   };
   const handleSearchInput = (raw: string): void => {
     if (hasColumnSeparators(raw)) {
@@ -4620,13 +5422,27 @@ function Extension() {
       fetchProducts(productPageInfo.startCursor, 'backward', appliedSearch);
     }
   };
+  const refreshSelectedProductData = async (): Promise<void> => {
+    const ids = Object.keys(selectedProducts);
+    if (ids.length === 0) return;
+    const { products: fresh, error } = await loadProductsByIds(ids, true);
+    if (error || fresh.length === 0) return;
+    setSelectedProducts((prev) => {
+      const next = { ...prev };
+      for (const p of fresh) {
+        if (next[p.id]) next[p.id] = p;
+      }
+      return next;
+    });
+  };
   const refreshAll = async (): Promise<void> => {
     if (refreshing) return;
     setRefreshing(true);
     try {
       await fetchTemplates();
       await loadSelections();
-      await fetchProducts(null, 'forward', appliedSearch);
+      await fetchProducts(null, 'forward', appliedSearch, true);
+      await refreshSelectedProductData();
     } finally {
       setRefreshing(false);
     }
@@ -4716,7 +5532,7 @@ function Extension() {
     });
   };
   const bulkTargets = (mode: BulkSelectMode): ProductData[] =>
-    mode === 'shown' ? products : products.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
+    mode === 'shown' ? displayedProducts : displayedProducts.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
   const inStockDisplayedCount = bulkTargets('in-stock').length;
   const bulkActive = (mode: BulkSelectMode): boolean => {
     const targets = bulkTargets(mode);
@@ -4769,7 +5585,7 @@ function Extension() {
     setNoteObjects([]);
   };
   const clearTemplateSelection = (): void => {
-    setSelectedTemplateId(null);
+    setSelectedTemplateIds([]);
   };
   const openNewTemplate = (): void => {
     setEditingTemplate(null);
@@ -4898,9 +5714,12 @@ function Extension() {
                 <s-button onClick={() => onInsert(WRAP_BLOCK)}>Word wrap</s-button>
                 <s-button onClick={() => onInsert(REPEAT_BLOCK)}>Repeat</s-button>
                 <s-button onClick={() => onInsert(REPLACE_BLOCK)}>Replace</s-button>
+                <s-button onClick={() => onInsert(CASE_BLOCK)}>Case</s-button>
+                <s-button onClick={() => onInsert(STRIP_BLOCK)}>Strip</s-button>
                 <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
                 <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
                 <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
+                <s-button onClick={() => onInsert(IFELSE_BLOCK)}>Else if</s-button>
                 <s-button onClick={() => onInsert(COMMENT_BLOCK)}>Comment block</s-button>
                 <s-button onClick={() => onInsert(BREAK_TOKEN_BLOCK)}>Break</s-button>
                 <s-button onClick={() => onInsert(SKIP_TOKEN_BLOCK)}>Skip</s-button>
@@ -4957,6 +5776,7 @@ function Extension() {
     const checkedVariantIds =
       selectedVariantIds[p.id] && selectedVariantIds[p.id].length > 0 ? selectedVariantIds[p.id] : allVariantIds;
     const isSelected = Boolean(selectedProducts[p.id]);
+    const searchedValues = exactSearchValues(productSearch);
     const url = adminProductUrl(p.id, primaryDomain);
     const checkboxId = rowDomId('product-select', p.id);
     return (
@@ -4973,7 +5793,7 @@ function Extension() {
               <s-stack direction="inline" gap="small" alignItems="center">
                 {p.imageUrl ? <s-thumbnail size="small" src={p.imageUrl} alt={p.title} /> : null}
                 {url ? (
-                  <s-link href={url} target="_blank">
+                  <s-link href={url} onClick={(e: any) => e.stopPropagation()}>
                     <s-text type="strong">{p.title}</s-text>
                   </s-link>
                 ) : (
@@ -4996,15 +5816,21 @@ function Extension() {
                     Variants ({checkedVariantIds.length} of {p.allVariants.length} selected)
                   </s-text>
                   {p.allVariants.map((v: VariantData) => (
-                    <s-checkbox
+                    <s-box
                       key={v.id}
-                      label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
-                      accessibilityLabel={`Include variant ${v.title} of ${p.title}`}
-                      checked={checkedVariantIds.includes(v.id)}
-                      onChange={() =>
-                        toggleVariantChecked(p.id, allVariantIds, v.id, !checkedVariantIds.includes(v.id))
-                      }
-                    />
+                      padding="small-400"
+                      borderRadius="base"
+                      background={variantMatchesSearch(v, searchedValues) ? 'strong' : 'transparent'}
+                    >
+                      <s-checkbox
+                        label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
+                        accessibilityLabel={`Include variant ${v.title} of ${p.title}`}
+                        checked={checkedVariantIds.includes(v.id)}
+                        onChange={() =>
+                          toggleVariantChecked(p.id, allVariantIds, v.id, !checkedVariantIds.includes(v.id))
+                        }
+                      />
+                    </s-box>
                   ))}
                 </s-stack>
               ) : null}
@@ -5018,13 +5844,24 @@ function Extension() {
     );
   };
   const handleTemplateRowClick = (tpl: TemplateData): void => {
-    const click = registerClick(lastTemplateClickRef.current, tpl.id, Date.now());
+    const before = lastTemplateClickRef.current;
+    const click = registerClick(before, tpl.id, Date.now());
     lastTemplateClickRef.current = click.next;
     if (click.isDouble) {
+      const wasSelected = templateWasSelectedRef.current;
+      setSelectedTemplateIds((prev: string[]) => {
+        const has = prev.includes(tpl.id);
+        if (has === wasSelected) return prev;
+        return wasSelected ? [...prev, tpl.id] : prev.filter((id: string) => id !== tpl.id);
+      });
       openEditTemplate(tpl);
       return;
     }
-    setSelectedTemplateId(tpl.id);
+    if (before !== null && click.next === before) return;
+    templateWasSelectedRef.current = selectedTemplateIds.includes(tpl.id);
+    setSelectedTemplateIds((prev: string[]) =>
+      prev.includes(tpl.id) ? prev.filter((id: string) => id !== tpl.id) : [...prev, tpl.id],
+    );
   };
   const openEditTemplate = (tpl: TemplateData): void => {
     setEditingTemplate(tpl);
@@ -5053,7 +5890,8 @@ function Extension() {
   };
   const refreshTemplatesAndProducts = (): void => {
     fetchTemplates();
-    fetchProducts(null, 'forward', appliedSearch);
+    fetchProducts(null, 'forward', appliedSearch, true);
+    refreshSelectedProductData();
   };
   const backToMain = (): void => {
     setView('main');
@@ -5215,6 +6053,12 @@ function Extension() {
           pinnedAt: existingIndex >= 0 ? (currentList[existingIndex].pinnedAt ?? null) : null,
           fileBreak: editorFileBreak,
           mergeCondition: editorMergeCondition,
+          ...(existingIndex >= 0 && currentList[existingIndex].folderIds
+            ? {
+                folderIds: currentList[existingIndex].folderIds,
+                ...(typeof currentList[existingIndex].onMain === 'boolean' ? { onMain: currentList[existingIndex].onMain } : {}),
+              }
+            : {}),
         };
         return existingIndex >= 0
           ? currentList.map((t) => (t.id === savedTemplate.id ? savedTemplate : t))
@@ -5241,6 +6085,144 @@ function Extension() {
     } finally {
       setSaving(false);
     }
+  };
+  const lastFolderClickRef = useRef<ClickRecord | null>(null);
+  const handleFolderClick = (folderId: string): void => {
+    const before = lastFolderClickRef.current;
+    const click = registerClick(before, folderId, Date.now());
+    lastFolderClickRef.current = click.next;
+    if (click.isDouble || (before !== null && click.next === before)) return;
+    toggleFolderOpen(folderId);
+  };
+  const chooseDownloadMode = (mode: MultiDownloadMode): void => {
+    setDownloadMode(mode);
+    try {
+      const written = shopify.storage.set(DOWNLOAD_MODE_KEY, mode);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+    }
+  };
+  const chooseSingleFileAsZip = (asZip: boolean): void => {
+    setSingleFileAsZip(asZip);
+    try {
+      const written = shopify.storage.set(SINGLE_FILE_ZIP_KEY, asZip);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+    }
+  };
+  const toggleFolderOpen = (folderId: string): void => {
+    setExpandedFolderIds((prev: string[]) =>
+      prev.includes(folderId) ? prev.filter((id: string) => id !== folderId) : [...prev, folderId],
+    );
+  };
+  const openAddFolder = (): void => {
+    setFolderModalId(null);
+    setFolderNameDraft('');
+    setFolderError(null);
+  };
+  const openRenameFolder = (folder: TemplateFolder): void => {
+    setFolderModalId(folder.id);
+    setFolderNameDraft(folder.name);
+    setFolderError(null);
+  };
+  const folderNameTaken = (name: string): boolean =>
+    templateFolders.some(
+      (f: TemplateFolder) => f.id !== folderModalId && f.name.trim().toLowerCase() === name.trim().toLowerCase(),
+    );
+  const saveFolderName = async (): Promise<void> => {
+    const name = folderNameDraft.trim();
+    if (name === '' || folderNameTaken(name)) return;
+    setFolderError(null);
+    if (folderModalId) {
+      await mutateFolders(
+        (current) => current.map((f) => (f.id === folderModalId ? { ...f, name } : f)),
+        setFolderError,
+      );
+      return;
+    }
+    const folder: TemplateFolder = { id: generateFolderId(), name };
+    const written = await mutateFolders((current) => [...current, folder], setFolderError);
+    if (written) setExpandedFolderIds((prev: string[]) => [...prev, folder.id]);
+  };
+  const confirmDeleteFolder = async (): Promise<void> => {
+    const folderId = pendingDeleteFolderId;
+    setPendingDeleteFolderId(null);
+    if (!folderId) return;
+    setFolderError(null);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => withoutFolder(t, folderId)),
+      setFolderError,
+    );
+    if (!nextList) return;
+    setTemplates(nextList);
+    await mutateFolders((current) => current.filter((f) => f.id !== folderId), setFolderError);
+  };
+  const setTemplateInFolder = async (templateId: string, folderId: string, inFolder: boolean): Promise<void> => {
+    setFolderError(null);
+    const nextList = await mutateTemplateList(
+      (currentList) =>
+        currentList.map((t) => (t.id !== templateId ? t : inFolder ? withFolder(t, folderId) : withoutFolder(t, folderId))),
+      setFolderError,
+    );
+    if (nextList) setTemplates(nextList);
+  };
+  const setTemplateMain = async (templateId: string, on: boolean): Promise<void> => {
+    setFolderError(null);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => (t.id === templateId ? withMain(t, on) : t)),
+      setFolderError,
+    );
+    if (nextList) setTemplates(nextList);
+  };
+  const toggleFolderPin = async (folder: TemplateFolder): Promise<void> => {
+    setFolderError(null);
+    const now = Date.now();
+    await mutateFolders(
+      (current) =>
+        current.map((f) =>
+          f.id === folder.id ? { ...f, pinned: f.pinned !== true, pinnedAt: f.pinned !== true ? now : null } : f,
+        ),
+      setFolderError,
+    );
+  };
+  const addSelectedToFolder = async (folderId: string): Promise<void> => {
+    setFolderError(null);
+    const picked = new Set(selectedTemplateIds);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => (picked.has(t.id) ? withFolder(t, folderId) : t)),
+      setFolderError,
+    );
+    if (!nextList) return;
+    setTemplates(nextList);
+    setExpandedFolderIds((prev: string[]) => (prev.includes(folderId) ? prev : [...prev, folderId]));
+  };
+  const removeSelectedFromFolder = async (folderId: string): Promise<void> => {
+    setFolderError(null);
+    const picked = new Set(selectedTemplateIds);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => (picked.has(t.id) ? withoutFolder(t, folderId) : t)),
+      setFolderError,
+    );
+    if (nextList) setTemplates(nextList);
+  };
+  const copyTemplate = async (template: TemplateData): Promise<void> => {
+    setFolderError(null);
+    const title = `${template.title} Copy`;
+    const copy: TemplateData = {
+      id: generateTemplateId(title),
+      title,
+      body: template.body,
+      extension: template.extension,
+      pinned: false,
+      pinnedAt: null,
+      fileBreak: template.fileBreak,
+      mergeCondition: template.mergeCondition,
+      ...(template.folderIds && template.folderIds.length > 0
+        ? { folderIds: [...template.folderIds], ...(typeof template.onMain === 'boolean' ? { onMain: template.onMain } : {}) }
+        : {}),
+    };
+    const nextList = await mutateTemplateList((currentList) => [...currentList, copy], setFolderError);
+    if (nextList) setTemplates(nextList);
   };
   const togglePin = async (template: TemplateData): Promise<void> => {
     setPinError(null);
@@ -5291,9 +6273,7 @@ function Extension() {
       if (!nextList) {
         return;
       }
-      if (selectedTemplateId === pendingDeleteId) {
-        setSelectedTemplateId(null);
-      }
+      setSelectedTemplateIds((prev: string[]) => prev.filter((id: string) => id !== pendingDeleteId));
       if (view === 'editor' && editingTemplate?.id === pendingDeleteId) {
         backToMain();
       }
@@ -5308,38 +6288,10 @@ function Extension() {
       setDeleting(false);
     }
   };
-  const templateGroups = useMemo<{ list: TemplateData[]; dividerIndex: number }>(() => {
-    const term = templateSearch.trim().toLowerCase();
-    const matched = !term
-      ? templates
-      : templates.filter(
-          (t) =>
-            t.title.toLowerCase().includes(term) ||
-            sanitizeExtension(t.extension).toLowerCase().includes(term),
-        );
-    const applySelectedSort = (list: TemplateData[]): TemplateData[] => {
-      const sorted = [...list];
-      if (templateSort === 'new-old') {
-        sorted.reverse();
-      } else if (templateSort === 'a-z') {
-        sorted.sort((a, b) => a.title.localeCompare(b.title));
-      } else if (templateSort === 'z-a') {
-        sorted.sort((a, b) => b.title.localeCompare(a.title));
-      }
-      return sorted;
-    };
-    if (term) {
-      return { list: applySelectedSort(matched), dividerIndex: -1 };
-    }
-    const pinned = matched
-      .filter((t) => t.pinned === true)
-      .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
-    const unpinned = applySelectedSort(matched.filter((t) => t.pinned !== true));
-    return {
-      list: [...pinned, ...unpinned],
-      dividerIndex: pinned.length > 0 && unpinned.length > 0 ? pinned.length : -1,
-    };
-  }, [templates, templateSearch, templateSort]);
+  const templateGroups = useMemo<{ items: TemplateListItem[] }>(
+    () => ({ items: orderTemplateList(templates, templateFolders, templateSearch, templateSort) }),
+    [templates, templateSearch, templateSort, templateFolders],
+  );
   const metafieldTokens = useMemo(() => {
     const seen = new Set<string>();
     const list: { token: string; label: string }[] = [];
@@ -5371,38 +6323,50 @@ function Extension() {
     return `( ${freeShards * stepPercent}-${(freeShards + 1) * stepPercent}% Templates Free )`;
   }, [templates]);
   const emptySelectionDownloadable =
-    selectedTemplate?.fileBreak === 'selection' &&
-    !templateNeedsSelectionObjects(selectedTemplate.body);
+    selectedTemplates.length > 0 &&
+    selectedTemplates.every((t) => t.fileBreak === 'selection' && !templateNeedsSelectionObjects(t.body));
   const canDownload =
     (selectedProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
-    selectedTemplate !== null;
+    selectedTemplates.length > 0;
   useEffect(() => {
     const buildId = downloadBuildRef.current + 1;
     downloadBuildRef.current = buildId;
     setDownload(null);
     setDownloadFailed(false);
     if (
-      !selectedTemplate ||
+      selectedTemplates.length === 0 ||
       (selectedProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
     ) {
       setDownloadProgress(null);
       return;
     }
-    const tpl = selectedTemplate;
+    const tpl = selectedTemplates[0];
     const prepare = async (): Promise<void> => {
       try {
-        const plan = planOutputFiles(
-          tpl.title,
-          tpl.body,
-          tpl.extension,
-          selectedProductList,
-          noteObjects,
-          tpl.fileBreak,
-          tpl.mergeCondition,
-          primaryDomain,
-          new Date(),
-          globalBodiesByTitle,
-        );
+        const now = new Date();
+        const plan =
+          selectedTemplates.length === 1
+            ? planOutputFiles(
+                tpl.title,
+                tpl.body,
+                tpl.extension,
+                selectedProductList,
+                noteObjects,
+                tpl.fileBreak,
+                tpl.mergeCondition,
+                primaryDomain,
+                now,
+                globalBodiesByTitle,
+              )
+            : planMultiTemplateDownload(
+                selectedTemplates,
+                selectedProductList,
+                noteObjects,
+                primaryDomain,
+                now,
+                globalBodiesByTitle,
+                downloadMode,
+              );
         setDownloadProgress({ done: 0, total: plan.count, packaging: false });
         const files: ZipEntry[] = [];
         for (let index = 0; index < plan.count; index++) {
@@ -5436,13 +6400,19 @@ function Extension() {
         }
         if (plan.zipName == null) {
           const single = files[0];
-          const ext = sanitizeExtension(tpl.extension).toLowerCase();
-          const mediaType = ext === 'html' || ext === 'htm' || ext === 'xml' ? 'application/octet-stream' : mediaTypeForExtension(ext);
-          setDownload({
-            href: `data:${mediaType};charset=utf-8,${encodeURIComponent(single.content)}`,
-            name: single.name,
-            isZip: false,
-          });
+          if (singleFileAsZip) {
+            setDownload({
+              href: `data:application/zip;base64,${buildZipBase64([single])}`,
+              name: zipNameForFile(single.name),
+              isZip: true,
+            });
+          } else {
+            setDownload({
+              href: singleFileDataUrl(single.content),
+              name: single.name,
+              isZip: false,
+            });
+          }
           setDownloadProgress(null);
           return;
         }
@@ -5464,7 +6434,7 @@ function Extension() {
       }
     };
     prepare();
-  }, [selectedTemplate, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle]);
+  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
   const downloadBuildFailed = canDownload && downloadFailed;
   const preparingDownload = downloadProgress !== null;
   const onDownloadClick = (): void => {
@@ -5528,11 +6498,12 @@ function Extension() {
   };
   const loadProductsByIds = async (
     ids: string[],
+    skipCache = false,
   ): Promise<{ products: ProductData[]; missing: boolean; error: string | null }> => {
     const found: Record<string, ProductData> = {};
     const toFetch: string[] = [];
     for (const id of ids) {
-      const cached = loadedProductsRef.current.byId[id];
+      const cached = skipCache ? undefined : loadedProductsRef.current.byId[id];
       if (cached) {
         found[id] = cached;
       } else {
@@ -5554,7 +6525,7 @@ function Extension() {
       const fetched: ProductData[] = (data?.nodes || [])
         .filter((node: any) => node && node.id)
         .map((node: any) => mapProduct(node));
-      rememberProducts(fetched);
+      rememberProducts(fetched, skipCache);
       for (const p of fetched) {
         found[p.id] = p;
       }
@@ -5572,6 +6543,7 @@ function Extension() {
     setSelectionMissing(false);
     setCheckedSelectionProducts({});
     setCheckedSelectionNotes({});
+    setReorderMode(false);
     setView('selection');
     if (slot === 'current') {
       setSelectionDraft(selectedProductList);
@@ -5636,10 +6608,6 @@ function Extension() {
       }
       return prev.map((n) => (n.id === noteId ? { ...n, note } : n));
     });
-  };
-  const removeNoteFromDraft = (noteId: string): void => {
-    setSelectionError(null);
-    setSelectionNoteDraft((prev) => prev.filter((n) => n.id !== noteId));
   };
   const isPublicSelection = selectionSlot !== null && selectionSlot !== 'current';
   const checkedDraftProducts = selectionDraft.filter((p) => checkedSelectionProducts[p.id]);
@@ -5726,11 +6694,18 @@ function Extension() {
       });
     }
   };
-  const clearSelectionDraft = (): void => {
+  const clearCheckedFromSelectionDraft = (): void => {
     setSelectionError(null);
-    setSelectionDraft([]);
-    setSelectionNoteDraft([]);
-    setSelectionViewOrderIndex({});
+    setSelectionDraft((prev) => prev.filter((p) => !checkedSelectionProducts[p.id]));
+    setSelectionNoteDraft((prev) => prev.filter((n) => !checkedSelectionNotes[n.id]));
+    setSelectionViewOrderIndex((prev: Record<string, number>) => {
+      const next = { ...prev };
+      for (const id of Object.keys(checkedSelectionProducts)) delete next[id];
+      for (const id of Object.keys(checkedSelectionNotes)) delete next[id];
+      return next;
+    });
+    setCheckedSelectionProducts({});
+    setCheckedSelectionNotes({});
   };
   const selectionSubtitleFor = (slot: PublicSelectionSlotId): string =>
     selectionSubtitles[slot] || '';
@@ -5767,10 +6742,6 @@ function Extension() {
       renumbered[row.id] = i;
     });
     setSelectionViewOrderIndex(renumbered);
-  };
-  const removeFromSelectionDraft = (productId: string): void => {
-    setSelectionError(null);
-    setSelectionDraft((prev) => prev.filter((p) => p.id !== productId));
   };
   const loadSelectionIntoCurrent = (): void => {
     const productsToLoad = isPublicSelection ? checkedDraftProducts : selectionDraft;
@@ -6089,7 +7060,8 @@ function Extension() {
           </s-stack>
 
           <s-text-area
-            label="Body"ssibilityVisibility="exclusive"
+            label="Body"
+            labelAccessibilityVisibility="exclusive"
             value={editorBody}
             rows={16}
             maxLength={1000000}
@@ -6097,6 +7069,14 @@ function Extension() {
             autocomplete="off"
             onInput={(e: any) => setEditorBody(e.currentTarget.value)}
           />
+          {bracesBalanced(stripComments(editorBody)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                A tag in this template is missing its closing braces, or has an extra pair. Text next to it will not
+                render as intended. Check each opening pair of braces has its closing pair.
+              </s-text>
+            </s-banner>
+          )}
 
           <s-text-field
             label="Merge IF:"
@@ -6248,6 +7228,20 @@ function Extension() {
       </s-modal>
     </s-page>
   );
+  const setSelectionDraftVariant = (productId: string, variantId: string, checked: boolean): void => {
+    setSelectionDraft((prev) =>
+      prev.map((p: ProductData) => {
+        if (p.id !== productId) return p;
+        const has = p.variants.some((v: VariantData) => v.id === variantId);
+        if (has === checked) return p;
+        const ids = new Set(p.variants.map((v: VariantData) => v.id));
+        if (checked) ids.add(variantId);
+        else ids.delete(variantId);
+        if (ids.size === 0) return p;
+        return { ...p, variants: p.allVariants.filter((v: VariantData) => ids.has(v.id)) };
+      }),
+    );
+  };
   const renderSelectionView = () => (
     <s-page heading={selectionSlotLabel(selectionSlot!)} inlineSize="large">
       <s-stack slot="header-actions" direction="inline" gap="base">
@@ -6268,8 +7262,8 @@ function Extension() {
         >
           Refresh
         </s-button>
-        <s-button onClick={clearSelectionDraft} disabled={selectionDraft.length === 0}>
-          Clear Selection
+        <s-button onClick={clearCheckedFromSelectionDraft} disabled={checkedItemCount === 0}>
+          Clear Selected
         </s-button>
         <s-button
           onClick={loadSelectionIntoCurrent}
@@ -6290,6 +7284,13 @@ function Extension() {
         </s-button>
         <s-button loading={selectionSaving} onClick={saveSelectionDraft}>
           Save
+        </s-button>
+        <s-button
+          variant={reorderMode ? 'primary' : undefined}
+          accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
+          onClick={() => setReorderMode((on: boolean) => !on)}
+        >
+          Reorder
         </s-button>
       </s-stack>
 
@@ -6335,30 +7336,27 @@ function Extension() {
               value={selectionSearch}
               onInput={(e: any) => setSelectionSearch(e.currentTarget.value)}
             />
-            {isPublicSelection ? (
-              <s-stack direction="inline" gap="small" alignItems="center">
-                <s-button
-                  onClick={toggleSelectAllInSelection}
-                  disabled={selectionDraft.length + selectionNoteDraft.length === 0}
-                >
-                  {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
-                </s-button>
-                <s-text color="subdued">{checkedItemCount} selected</s-text>
-              </s-stack>
-            ) : null}
+            <s-stack direction="inline" gap="small" alignItems="center">
+              <s-button
+                onClick={toggleSelectAllInSelection}
+                disabled={selectionDraft.length + selectionNoteDraft.length === 0}
+              >
+                {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
+              </s-button>
+              <s-text color="subdued">{checkedItemCount} selected</s-text>
+            </s-stack>
           </s-stack>
         </s-box>
 
         
         <s-table loading={selectionLoading}>
           <s-table-header-row>
-            {isPublicSelection ? <s-table-header>Use</s-table-header> : null}
+            <s-table-header>Use</s-table-header>
             <s-table-header listSlot="primary">Item</s-table-header>
             <s-table-header>Handle</s-table-header>
             <s-table-header>Qty</s-table-header>
             <s-table-header>Note</s-table-header>
-            <s-table-header>Order</s-table-header>
-            <s-table-header>Remove</s-table-header>
+            {reorderMode ? <s-table-header>Order</s-table-header> : null}
           </s-table-header-row>
           <s-table-body>
             {selectionRowsFiltered.length === 0 && !selectionLoading ? (
@@ -6374,8 +7372,7 @@ function Extension() {
                 <s-table-cell />
                 <s-table-cell />
                 <s-table-cell />
-                <s-table-cell />
-                {isPublicSelection ? <s-table-cell /> : null}
+                {reorderMode ? <s-table-cell /> : null}
               </s-table-row>
             ) : (
               selectionRowsFiltered.map((row: SelectionRow) => {
@@ -6384,10 +7381,10 @@ function Extension() {
                 const label = row.kind === 'product' ? row.product.title : 'Note';
                 return (
                   <s-table-row key={row.id}>
-                    {isPublicSelection ? (
+                    {(
                       <s-table-cell>
                         <s-checkbox
-                          accessibilityLabel={`Include ${label} when loading`}
+                          accessibilityLabel={`Select ${label}`}
                           checked={Boolean(
                             row.kind === 'product'
                               ? checkedSelectionProducts[row.id]
@@ -6400,7 +7397,7 @@ function Extension() {
                           }
                         />
                       </s-table-cell>
-                    ) : null}
+                    )}
                     <s-table-cell>
                       {row.kind === 'product' ? (
                         <s-stack direction="inline" gap="small" alignItems="center">
@@ -6411,16 +7408,36 @@ function Extension() {
                               alt={row.product.title}
                             />
                           ) : null}
-                          {adminProductUrl(row.product.id, primaryDomain) ? (
-                            <s-link
-                              href={adminProductUrl(row.product.id, primaryDomain)!}
-                              target="_blank"
-                            >
+                          <s-stack gap="small-400">
+                            {adminProductUrl(row.product.id, primaryDomain) ? (
+                              <s-link
+                                href={adminProductUrl(row.product.id, primaryDomain)!}
+                                onClick={(e: any) => e.stopPropagation()}
+                              >
+                                <s-text type="strong">{row.product.title}</s-text>
+                              </s-link>
+                            ) : (
                               <s-text type="strong">{row.product.title}</s-text>
-                            </s-link>
-                          ) : (
-                            <s-text type="strong">{row.product.title}</s-text>
-                          )}
+                            )}
+                            {row.product.allVariants.length > 1 ? (
+                              <s-stack gap="small-200">
+                                <s-text color="subdued">
+                                  Variants ({row.product.variants.length} of {row.product.allVariants.length} selected)
+                                </s-text>
+                                {row.product.allVariants.map((v: VariantData) => (
+                                  <s-checkbox
+                                    key={v.id}
+                                    label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
+                                    accessibilityLabel={`Include variant ${v.title} of ${row.product.title}`}
+                                    checked={row.product.variants.some((x: VariantData) => x.id === v.id)}
+                                    onChange={(e: any) =>
+                                      setSelectionDraftVariant(row.product.id, v.id, e.currentTarget.checked)
+                                    }
+                                  />
+                                ))}
+                              </s-stack>
+                            ) : null}
+                          </s-stack>
                         </s-stack>
                       ) : (
                         <s-text type="strong">📝 Note</s-text>
@@ -6451,6 +7468,7 @@ function Extension() {
                         }
                       />
                     </s-table-cell>
+                    {reorderMode ? (
                     <s-table-cell>
                       
                       <s-stack direction="inline" gap="small-400" alignItems="center">
@@ -6470,18 +7488,7 @@ function Extension() {
                         />
                       </s-stack>
                     </s-table-cell>
-                    <s-table-cell>
-                      <s-button
-                        icon="x"
-                        variant="tertiary"
-                        accessibilityLabel={`Remove ${label}`}
-                        onClick={() =>
-                          row.kind === 'product'
-                            ? removeFromSelectionDraft(row.id)
-                            : removeNoteFromDraft(row.id)
-                        }
-                      />
-                    </s-table-cell>
+                    ) : null}
                   </s-table-row>
                 );
               })
@@ -6524,13 +7531,171 @@ function Extension() {
       </s-modal>
     </s-page>
   );
-  const renderMainView = () => (
+  const withFolderLines = (depth: number, content: any) => {
+    let wrapped = content;
+    for (let level = 0; level < depth; level++) {
+      wrapped = (
+        <s-box borderWidth="none none none base" borderStyle="solid" borderColor="strong" paddingInlineStart="base">
+          {wrapped}
+        </s-box>
+      );
+    }
+    return wrapped;
+  };
+  const renderTemplateRow = (tpl: TemplateData, depth: number, scope: string) => {
+    const isSelected = selectedTemplateIds.includes(tpl.id);
+    const selectId = rowDomId(`template-select-${scope}`, tpl.id);
+    const menuId = `tpl-menu-${rowDomId(scope, tpl.id)}`;
+    return (
+                    <s-table-row key={`${scope}-${tpl.id}`} clickDelegate={selectId}>
+                      <s-table-cell>
+                        {withFolderLines(
+                          depth,
+                          <s-clickable id={selectId} onClick={() => handleTemplateRowClick(tpl)}>
+                            <s-stack direction="inline" gap="small" alignItems="center">
+                              <s-text type={isSelected ? 'strong' : undefined}>
+                                {isSelected ? '✓ ' : ''}
+                                {tpl.title || 'Untitled'}
+                              </s-text>
+                              <s-text color="subdued">.{sanitizeExtension(tpl.extension)}</s-text>
+                            </s-stack>
+                          </s-clickable>,
+                        )}
+                      </s-table-cell>
+                      <s-table-cell>
+                        <s-button
+                          icon="menu-horizontal"
+                          variant={tpl.pinned ? 'primary' : undefined}
+                          loading={pinningId === tpl.id}
+                          accessibilityLabel={`Actions for ${tpl.title}${tpl.pinned ? ' (pinned)' : ''}`}
+                          commandFor={menuId}
+                        />
+                        <s-menu id={menuId} accessibilityLabel="Template actions">
+                          <s-button icon="edit" onClick={() => openEditTemplate(tpl)}>
+                            Edit template
+                          </s-button>
+                          <s-button icon="duplicate" onClick={() => copyTemplate(tpl)}>
+                            Copy template
+                          </s-button>
+                          <s-button
+                            icon="folder"
+                            commandFor="move-template-modal"
+                            command="--show"
+                            onClick={() => setMovingTemplateId(tpl.id)}
+                          >
+                            Manage
+                          </s-button>
+                          <s-button
+                            icon={tpl.pinned ? 'pin-remove' : 'pin'}
+                            onClick={() => togglePin(tpl)}
+                          >
+                            {tpl.pinned ? 'Unpin template' : 'Pin template'}
+                          </s-button>
+                          <s-button
+                            icon="delete"
+                            tone="critical"
+                            commandFor="delete-template-modal"
+                            onClick={() => openDeleteModal(tpl.id)}
+                          >
+                            Delete template
+                          </s-button>
+                        </s-menu>
+                      </s-table-cell>
+                    </s-table-row>
+    );
+  };
+  const renderFolderRow = (folder: TemplateFolder, open: boolean) => {
+    const toggleId = rowDomId('folder-toggle', folder.id);
+    return (
+                    <s-table-row key={`folder-${folder.id}`} clickDelegate={toggleId}>
+                      <s-table-cell>
+                        <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
+                          <s-stack direction="inline" gap="small" alignItems="center">
+                            <s-heading>{open ? '▼' : '▶'}</s-heading>
+                            <s-heading>{folder.name}</s-heading>
+                          </s-stack>
+                        </s-clickable>
+                      </s-table-cell>
+                      <s-table-cell>
+                        <s-button
+                          icon="menu-horizontal"
+                          variant={folder.pinned ? 'primary' : undefined}
+                          accessibilityLabel={`Actions for folder ${folder.name}${folder.pinned ? ' (pinned)' : ''}`}
+                          commandFor={`folder-menu-${folder.id}`}
+                        />
+                        <s-menu id={`folder-menu-${folder.id}`} accessibilityLabel="Folder actions">
+                          <s-button
+                            icon={folder.pinned ? 'pin-remove' : 'pin'}
+                            onClick={() => toggleFolderPin(folder)}
+                          >
+                            {folder.pinned ? 'Unpin folder' : 'Pin folder'}
+                          </s-button>
+                          <s-button
+                            disabled={selectedTemplateIds.length === 0}
+                            onClick={() => addSelectedToFolder(folder.id)}
+                          >
+                            Add selected to folder
+                          </s-button>
+                          <s-button
+                            disabled={selectedTemplateIds.length === 0}
+                            onClick={() => removeSelectedFromFolder(folder.id)}
+                          >
+                            Remove selected from folder
+                          </s-button>
+                          <s-button
+                            commandFor="folder-name-modal"
+                            command="--show"
+                            onClick={() => openRenameFolder(folder)}
+                          >
+                            Rename folder
+                          </s-button>
+                          <s-button
+                            tone="critical"
+                            commandFor="delete-folder-modal"
+                            command="--show"
+                            onClick={() => setPendingDeleteFolderId(folder.id)}
+                          >
+                            Delete folder
+                          </s-button>
+                        </s-menu>
+                      </s-table-cell>
+                    </s-table-row>
+    );
+  };
+  const renderTemplateRows = (): { rows: any[]; signature: string } => {
+    const rows: any[] = [];
+    const ids: string[] = [];
+    const searching = templateSearch.trim() !== '';
+    for (const item of templateGroups.items) {
+      if (item.kind === 'template') {
+        rows.push(renderTemplateRow(item.tpl, 0, 'main'));
+        ids.push(`main-${item.tpl.id}`);
+        continue;
+      }
+      const open = searching || expandedFolderIds.includes(item.folder.id);
+      rows.push(renderFolderRow(item.folder, open));
+      ids.push(`folder-${item.folder.id}-${open ? 'open' : 'closed'}`);
+      if (open) {
+        for (const tpl of item.list) {
+          rows.push(renderTemplateRow(tpl, 1, item.folder.id));
+          ids.push(`${item.folder.id}-${tpl.id}`);
+        }
+      }
+    }
+    return { rows, signature: ids.join('|') };
+  };
+  const renderMainView = () => {
+    const templateTable = renderTemplateRows();
+    return (
     <s-page heading="Template to File" inlineSize="large">
       <s-stack slot="header-actions" direction="inline" gap="base" justifyContent="space-between">
         
         <s-stack direction="inline" gap="base">
           <s-button onClick={clearProductSelection}>Clear Product Selection</s-button>
           <s-button onClick={clearTemplateSelection}>Clear Template Selection</s-button>
+          <s-button onClick={clearSearch} disabled={productSearch === '' && appliedSearch === ''}>
+            Clear Search
+          </s-button>
           <s-button loading={refreshing} disabled={refreshing} onClick={refreshAll}>
             Refresh Page
           </s-button>
@@ -6590,7 +7755,7 @@ function Extension() {
                 <s-heading>Products</s-heading>
                 <s-stack direction="inline" gap="small" alignItems="center">
                   <s-text color="subdued">
-                    {formatSelectionCount(currentSelectionVariantCount, noteObjects.length)}{' '}
+                    {formatSelectedSummary(currentSelectionVariantCount, noteObjects.length, selectedTemplates.length)}{' '}
                     selected
                   </s-text>
                   <s-button icon="caret-down" commandFor="selections-menu">
@@ -6719,9 +7884,15 @@ function Extension() {
                   <s-text color="subdued">{storageLabel}</s-text>
                 </s-stack>
                 <s-stack direction="inline" gap="small" alignItems="center">
-                  <s-button icon="plus" accessibilityLabel="Add template" onClick={openNewTemplate}>
+                  <s-button icon="plus" accessibilityLabel="Add a template or folder" commandFor="template-add-menu">
                     Add
                   </s-button>
+                  <s-menu id="template-add-menu" accessibilityLabel="Add">
+                    <s-button onClick={openNewTemplate}>Add template</s-button>
+                    <s-button commandFor="folder-name-modal" command="--show" onClick={openAddFolder}>
+                      Add folder
+                    </s-button>
+                  </s-menu>
                   <s-button
                     icon="sort"
                     accessibilityLabel="Sort templates"
@@ -6775,6 +7946,14 @@ function Extension() {
             </s-box>
           ) : null}
 
+          {folderError ? (
+            <s-box padding="base">
+              <s-banner tone="critical" heading="Could not update templates" dismissible onDismiss={() => setFolderError(null)}>
+                <s-text>{folderError}</s-text>
+              </s-banner>
+            </s-box>
+          ) : null}
+
           {pinError ? (
             <s-box padding="base">
               <s-banner tone="critical" heading="Could not update pinned template">
@@ -6796,7 +7975,7 @@ function Extension() {
             <s-box padding="base">
               <s-spinner accessibilityLabel="Loading templates" />
             </s-box>
-          ) : templateGroups.list.length === 0 ? (
+          ) : templateGroups.items.length === 0 ? (
             <s-box padding="base">
               <s-text color="subdued">
                 {templates.length === 0
@@ -6805,64 +7984,116 @@ function Extension() {
               </s-text>
             </s-box>
           ) : (
-            <s-table>
+            <s-table key={templateTable.signature}>
               <s-table-header-row>
                 <s-table-header listSlot="primary">Template</s-table-header>
                 <s-table-header listSlot="inline">Actions</s-table-header>
               </s-table-header-row>
               <s-table-body>
-                {templateGroups.list.map((tpl) => {
-                  const isSelected = tpl.id === selectedTemplateId;
-                  const selectId = rowDomId('template-select', tpl.id);
-                  return (
-                    <s-table-row key={tpl.id} clickDelegate={selectId}>
-                      <s-table-cell>
-                        <s-clickable id={selectId} onClick={() => handleTemplateRowClick(tpl)}>
-                          <s-stack direction="inline" gap="small" alignItems="center">
-                            <s-text type={isSelected ? 'strong' : undefined}>
-                              {isSelected ? '✓ ' : ''}
-                              {tpl.title || 'Untitled'}
-                            </s-text>
-                            <s-text color="subdued">.{sanitizeExtension(tpl.extension)}</s-text>
-                          </s-stack>
-                        </s-clickable>
-                      </s-table-cell>
-                      <s-table-cell>
-                        <s-button
-                          icon="menu-horizontal"
-                          variant={tpl.pinned ? 'primary' : undefined}
-                          loading={pinningId === tpl.id}
-                          accessibilityLabel={`Actions for ${tpl.title}${tpl.pinned ? ' (pinned)' : ''}`}
-                          commandFor={`tpl-menu-${tpl.id}`}
-                        />
-                        <s-menu id={`tpl-menu-${tpl.id}`} accessibilityLabel="Template actions">
-                          <s-button icon="edit" onClick={() => openEditTemplate(tpl)}>
-                            Edit template
-                          </s-button>
-                          <s-button
-                            icon={tpl.pinned ? 'pin-remove' : 'pin'}
-                            onClick={() => togglePin(tpl)}
-                          >
-                            {tpl.pinned ? 'Unpin template' : 'Pin template'}
-                          </s-button>
-                          <s-button
-                            icon="delete"
-                            tone="critical"
-                            commandFor="delete-template-modal"
-                            onClick={() => openDeleteModal(tpl.id)}
-                          >
-                            Delete template
-                          </s-button>
-                        </s-menu>
-                      </s-table-cell>
-                    </s-table-row>
-                  );
-                })}
+                {templateTable.rows}
               </s-table-body>
             </s-table>
           )}
         </s-section>
       </s-grid>
+
+      <s-modal id="folder-name-modal" heading={folderModalId ? 'Rename folder' : 'New folder'}>
+        <s-stack gap="small">
+          <s-text-field
+            label="Folder name"
+            value={folderNameDraft}
+            error={
+              folderNameDraft.trim() !== '' && folderNameTaken(folderNameDraft)
+                ? 'A folder with that name already exists'
+                : undefined
+            }
+            onInput={(e: any) => setFolderNameDraft(e.currentTarget.value)}
+          />
+        </s-stack>
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          disabled={folderNameDraft.trim() === '' || folderNameTaken(folderNameDraft)}
+          commandFor="folder-name-modal"
+          command="--hide"
+          onClick={saveFolderName}
+        >
+          {folderModalId ? 'Rename' : 'Create'}
+        </s-button>
+        <s-button slot="secondary-actions" variant="secondary" commandFor="folder-name-modal" command="--hide">
+          Cancel
+        </s-button>
+      </s-modal>
+
+      <s-modal id="move-template-modal" heading="Manage template">
+        <s-stack gap="small">
+          <s-text color="subdued">
+            {movingTemplateId
+              ? `Choose the folders "${templates.find((t) => t.id === movingTemplateId)?.title || ''}" is in. It can be on the main page or in any number of folders.`
+              : ''}
+          </s-text>
+          {(() => {
+            const managed = templates.find((t) => t.id === movingTemplateId);
+            const onMainPage = managed ? isInMainList(managed, templateFolders) : false;
+            return (
+              <s-stack gap="small">
+                <s-checkbox
+                  label="Main page"
+                  checked={onMainPage}
+                  disabled={!managed || !templateFolders.some((f) => isInFolder(managed, f.id))}
+                  onChange={(e: any) => {
+                    const want = Boolean(e.currentTarget.checked);
+                    if (!managed || want === onMainPage) return;
+                    if (!want && !templateFolders.some((f) => isInFolder(managed, f.id))) return;
+                    setTemplateMain(managed.id, want);
+                  }}
+                />
+                {templateFolders.length === 0 ? (
+                  <s-text color="subdued">No folders yet. Use Add &gt; Add folder to create one.</s-text>
+                ) : (
+                  templateFolders.map((folder: TemplateFolder) => {
+                    const inFolder = managed ? isInFolder(managed, folder.id) : false;
+                    return (
+                      <s-checkbox
+                        key={folder.id}
+                        label={folder.name}
+                        checked={inFolder}
+                        onChange={(e: any) => {
+                          const want = Boolean(e.currentTarget.checked);
+                          if (!managed || want === inFolder) return;
+                          setTemplateInFolder(managed.id, folder.id, want);
+                        }}
+                      />
+                    );
+                  })
+                )}
+              </s-stack>
+            );
+          })()}
+        </s-stack>
+        <s-button slot="primary-action" variant="primary" commandFor="move-template-modal" command="--hide">
+          Done
+        </s-button>
+      </s-modal>
+
+      <s-modal id="delete-folder-modal" heading="Delete folder?">
+        <s-text>
+          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates move back to the main list; none are deleted.`}
+        </s-text>
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          tone="critical"
+          commandFor="delete-folder-modal"
+          command="--hide"
+          onClick={confirmDeleteFolder}
+        >
+          Delete folder
+        </s-button>
+        <s-button slot="secondary-actions" variant="secondary" commandFor="delete-folder-modal" command="--hide">
+          Cancel
+        </s-button>
+      </s-modal>
 
       <s-modal id="note-modal" heading="New note">
         <s-stack gap="small">
@@ -6946,7 +8177,8 @@ function Extension() {
         </s-button>
       </s-modal>
     </s-page>
-  );
+    );
+  };
   const historyLogNotes = useMemo<SelectionEntry[]>(
     () => historyEntries.filter((e: SelectionEntry) => isStandaloneNote(e)),
     [historyEntries],
@@ -7038,7 +8270,7 @@ function Extension() {
                               {adminProductUrl(row.product.id, primaryDomain) ? (
                                 <s-link
                                   href={adminProductUrl(row.product.id, primaryDomain)!}
-                                  target="_blank"
+                                  onClick={(e: any) => e.stopPropagation()}
                                 >
                                   <s-text type="strong">{row.product.title}</s-text>
                                 </s-link>
@@ -7080,10 +8312,63 @@ function Extension() {
                 Syntax Guide
               </s-button>
               <s-button onClick={openGlobalVarsPage}>Global Vars</s-button>
+              <s-button commandFor="download-settings-modal" command="--show">
+                Download Settings
+              </s-button>
             </s-stack>
           </s-box>
         </s-section>
       </s-grid>
+
+      <s-modal id="download-settings-modal" heading="Download Settings">
+        <s-stack gap="base">
+          <s-text>How should a download with several templates selected be packaged?</s-text>
+          <s-choice-list
+            label="Multiple templates"
+            labelAccessibilityVisibility="exclusive"
+            name="download-mode"
+            onChange={(e: any) => {
+              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
+              if (value === 'grouped' || value === 'alternate') chooseDownloadMode(value);
+            }}
+          >
+            <s-choice value="grouped" selected={downloadMode === 'grouped'}>
+              Group downloads by Template
+            </s-choice>
+            <s-choice value="alternate" selected={downloadMode === 'alternate'}>
+              Alternate Templates Every Selection
+            </s-choice>
+          </s-choice-list>
+          <s-choice-list
+            label="A download that is one file"
+            name="single-file-download"
+            onChange={(e: any) => {
+              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
+              if (value === 'zip' || value === 'file') chooseSingleFileAsZip(value === 'zip');
+            }}
+          >
+            <s-choice value="zip" selected={singleFileAsZip}>
+              Wrap it in a .zip (always downloads)
+            </s-choice>
+            <s-choice value="file" selected={!singleFileAsZip}>
+              Download the file itself (some browsers ignore this)
+            </s-choice>
+          </s-choice-list>
+          <s-text color="subdued">
+            {downloadMode === 'grouped'
+              ? 'One zip (multiple-templates-DATE) holding each template’s usual files or folder.'
+              : 'Files are numbered so each product’s files from every template sit together; templates of different types go in separate folders.'}
+          </s-text>
+        </s-stack>
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          commandFor="download-settings-modal"
+          command="--hide"
+        >
+          Done
+        </s-button>
+      </s-modal>
 
       <s-modal id="syntax-guide-modal" heading="Syntax Guide" size="large">
         <s-text-area
@@ -7242,7 +8527,15 @@ function Extension() {
             placeholder="What {{ $global:TITLE }} should evaluate to. Place {{ insert }} where you want to insert a variable, then choose it from the Insert menus above."
             onInput={(e: any) => setGlobalVarBodyDraft(e.currentTarget.value)}
           />
-          {renderInsertMenus('global-', insertIntoGlobalBody, false)}
+          {bracesBalanced(stripComments(globalVarBodyDraft)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                This value has an opening pair of braces without its closing pair, or an extra closing pair. Used in a
+                template it would be replaced by an error message, because it would otherwise break the tag around it.
+              </s-text>
+            </s-banner>
+          )}
+          {renderInsertMenus('global-', insertIntoGlobalBody, true)}
           <s-text color="subdued">
             Reference a global variable in any template with {'{{ $global:'}
             {globalVarTitleDraft.trim() || 'TITLE'}

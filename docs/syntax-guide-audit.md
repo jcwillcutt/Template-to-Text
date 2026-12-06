@@ -13,6 +13,15 @@ guide (and its in-app copy in `src/ui/syntax-guide.tsx`) is what is wrong, not t
 | 9 Wrap | `{{#wrap=10, ...delineator={{ /return }}}}` on "The Best New Product" -> `The Best New / Product` | Width 10 breaks before "New": `The Best` / `New` / `Product`. | Fix the sample output (or use width 12). |
 | 9 Wrap | `delineator= / ` -> `The Best /New /Product//` | Typed spaces around a delineator are **trimmed**: result is `The Best/New/Product/`. | Say so, and show `delineator={{ /space }}/{{ /space }}` for a padded separator. |
 
+## Added since the audit
+
+* §9 gained **Case** (`{{ #case=... }}`) and **Strip** (`{{ #strip=... }}`); their examples are in
+  `tests/engine/syntax-guide.test.ts` and `tests/engine/case-strip.test.ts` (not run on the legacy engine, which lacks them).
+* §14 (global variables) now says globals may use globals (guarded by an expansion/size/time limit), may be used inside
+  functions and conditions, and that unbalanced `{{ }}` in a global is replaced by an error marker.
+* §6 says block tools run inside conditions and equations.
+* §7 gained **Else if** (`{{ #ifelse=COND }}`).
+
 ## Ambiguities worth documenting (behaviour is correct, text is silent)
 
 * A `{{ #repeat=N }}` count that is not a whole number >= 1 renders nothing; `N=1` renders the content once.
@@ -27,9 +36,7 @@ guide (and its in-app copy in `src/ui/syntax-guide.tsx`) is what is wrong, not t
   `[[ deprecated syntax removed -- ... ]]` marker instead.
 * Inside a loop, `{{ break }}`/`{{ skip }}` discard the **whole** iteration's output (text before the tag too), not just
   what follows it.
-* **Block tools inside a condition, equation or boolean token are not evaluated** (they stay literal text, so
-  `{{ #if={{ #length }}{{ product.handle }}{{/length}}<100 }}` is always FALSE). Same on the old engine. The supported
-  pattern is to assign to a variable first: `{{ n = {{ #length }}...{{/length}} }}{{ #if={{ n }}<100 }}`. Documented in
-  the in-app guide (§6); pinned by `tests/engine/reported-issues.test.ts`. Lifting the limitation means parsing blocks in
-  inline context (`parse.ts`), a contained change if it is ever wanted.
+* **Block tools inside a condition, equation or boolean token now run** (lifted; `operand()` and equations parse in full mode, and
+  the condition scanner skips whole block bodies). The old engine left them as text; pinned by
+  `tests/engine/block-tools-in-conditions.test.ts`.
 

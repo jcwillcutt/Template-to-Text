@@ -147,3 +147,59 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   * Changed look: the pinned/unpinned divider in the template list is gone (pinned templates are still listed first and
     keep the blue actions button).
   * Not changed: the Selection view's table may overflow the same way and has no row click.
+
+* **Multi-template downloads and Selection view controls (unverified in a live admin):** templates are multi-select (click
+  toggles, a quick double click still opens the editor and leaves the selection as it was). Settings > Download Settings
+  chooses "Group downloads by Template" (default; `multiple-templates-<date time>.zip` holding each template's usual
+  files/folder) or "Alternate Templates Every Selection" (numbered files, product 1 template 1, product 1 template 2, ...;
+  templates of different file-break types go in `<type>-<date time>/` subfolders). Logic: `src/engine/multi.ts`, tests in
+  `tests/engine/multi-template.test.ts`.  The Selection view lost its remove-X
+  buttons, "Clear Selection" became "Clear Selected", checkboxes/Select All appear on the Current Selection too, and a
+  Reorder button (black when on) shows/hides the arrows.
+
+* **Template folders, Copy template, searched-variant shading (unverified in a live admin):** Add is a menu (template or
+  folder); folders live in the `template_to_text.template_folders` metafield and a template's folder is stored on the
+  template (`folderId`, written only when set). A folder's triple dots rename or delete it (its templates return to the
+  main list); a template's triple dots have Move (folder checklist, unchecking returns it to the main list) and Copy
+  template (title + " Copy", same folder, unpinned). While a template search is active the list is flat. In the product
+  list, a variant whose SKU or barcode equals a term of the search is shaded darker.
+
+* **Remembered page, Manage, selected summary (unverified in a live admin):** the main page's search text, selected
+  products (variant picks, notes), free-standing notes, selected templates and open folders are saved to
+  `shopify.storage` (the extension's own browser storage, 400 ms after each change) and restored on start, so clicking
+  through to a product and back keeps them (`src/ui/view-state.ts`). An extension cannot edit the admin page's URL, so
+  the URL-parameter approach was not used. A template's menu item "Move" is now "Manage" (folder icon), and the
+  Products header reads "(variants|templates) selected".
+
+* **Multi-folder templates and folder lines:** a template can be in several folders (`folderIds` on the template; the single
+  `folderId` older builds wrote is read as a one-item list) and is listed under each; with no folder it is in the main
+  list. Add selected / Remove selected / Manage only add or remove that folder's membership (nothing is stolen from other
+  folders). Templates in an open folder have a vertical line on the left (one per nesting level, ready for nested folders),
+  and a pinned folder's triple dots are black like a pinned template's.
+
+* **Folder fixes (unverified in a live admin):** template searches now include folders (a folder whose name matches shows all its
+  templates; a folder holding a match shows just the matches; every folder is open while searching). Manage lists "Main page"
+  first (ticking it removes the template from every folder) and applies the checkbox state each change event reports (the
+  earlier version flipped its own state, so an echoed event undid the change). The template table is keyed by its row list, so
+  any change to which rows show, or their order, rebuilds the table instead of moving live rows (the suspected cause of folder
+  contents appearing at the bottom). A quick double click on a folder opens it once.
+
+* **Main page plus folders:** a template can be on the main page and in folders at once (`onMain`, stored only for a template that is in
+  folders). Adding a template to a folder keeps it on the main page too (untick "Main page" in Manage to move it); taking it out of its
+  last folder puts it back; Main page can't be unticked while the template is in no folder.
+
+* **Download Settings now persist:** the packaging choice is saved to the extension's storage (`download_mode`) when changed and read on start.
+
+* **Single-file downloads and page-only bulk select:** a single file is now offered as a base64 `application/octet-stream` data link (the same kind
+  as the zip link, which downloaded; the percent-encoded text link was ignored by the browser). The product rows are exactly the page Shopify
+  returned, so Select All / Select All In Stock act on the visible rows only; already-loaded products that match the search locally are shown
+  only when Shopify returns nothing for it (text that lives only in metafield values).
+
+* **Globals, `#case` / `#strip`, brace guard:** globals can use globals (guarded: 2,000 expansions / ~2 MB / ~2 s, then a marker); a global with
+  unbalanced `{{ }}` is replaced by a marker instead of eating the text around it (that is what produced `{{/length}}>15 }}Small...` in the output: the
+  global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
+  (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
+  copy, which made its label visible.
+* **`{{ #ifelse=COND }}`** (else-if) is available inside `#if` blocks, any number of times, closed by the one `{{ /if }}` (syntax guide section 7; `tests/engine/ifelse.test.ts`).
+* **Single files are wrapped in a zip by default:** browsers (Chrome 152, Safari 26.5, and others reported) ignore a plain single-file data link from the admin
+  while zip data links download. Settings > Download Settings has "A download that is one file": wrap it in a .zip (default) or download the file itself.

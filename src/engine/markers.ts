@@ -64,5 +64,21 @@ export function globalUndefinedMarker(name: string): string {
 }
 
 export function globalNotExpandedMarker(name: string): string {
-  return `[[ global variable "${name}" was not expanded here -- a global cannot reference another global yet ]]`;
+  return `[[ global variable "${name}" was not expanded here -- write it as exactly the global name between double curly braces, with nothing else inside ]]`;
+}
+
+// A global whose own text has unbalanced double curly braces would, if spliced in, close or open the tag around it and
+// silently eat the text next to it; it is replaced by this marker instead.
+export function globalBracesMarker(name: string): string {
+  return `[[ global variable "${name}" has unbalanced double curly braces -- fix it in Settings under Global Vars ]]`;
+}
+
+// Stops a global that (directly or through others) expands itself without end, or grows past the expansion limits.
+export function globalLimitMarker(name: string): string {
+  return `[[ global variable "${name}" was not expanded -- too many nested expansions, it probably refers to itself ]]`;
+}
+
+// {{ #case=... }} / {{ #strip=... }} with an option that does not exist.
+export function unknownOptionMarker(tag: string, value: string, options: string[]): string {
+  return `[[ unknown ${tag} option "${value}" -- use one of: ${options.join(', ')} ]]`;
 }

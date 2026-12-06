@@ -187,9 +187,23 @@ function Extension() {
   const [templateSort, setTemplateSort] = useState<'new-old' | 'old-new' | 'a-z' | 'z-a'>(
     'new-old',
   );
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  // Template folders (see FOLDERS_KEY): the folder list, which folders are expanded, and the popups' working state.
+  const [templateFolders, setTemplateFolders] = useState<TemplateFolder[]>([]);
+  const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([]);
+  const [folderModalId, setFolderModalId] = useState<string | null>(null);
+  const [folderNameDraft, setFolderNameDraft] = useState<string>('');
+  const [movingTemplateId, setMovingTemplateId] = useState<string | null>(null);
+  const [pendingDeleteFolderId, setPendingDeleteFolderId] = useState<string | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
+  // Selection view: whether the up/down reorder arrows are shown.
+  // Settings > Download Settings: how a multi-template download is packaged.
+  const [downloadMode, setDownloadMode] = useState<MultiDownloadMode>('grouped');
+  const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
+  const [reorderMode, setReorderMode] = useState<boolean>(false);
   // The last template click (double-click detection).
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
+  const templateWasSelectedRef = useRef<boolean>(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinningId, setPinningId] = useState<string | null>(null);
@@ -285,9 +299,10 @@ function Extension() {
     () => selectedProductList.reduce((sum: number, p: ProductData) => sum + p.variants.length, 0),
     [selectedProductList],
   );
-  const selectedTemplate = useMemo(
-    () => templates.find((t) => t.id === selectedTemplateId) || null,
-    [templates, selectedTemplateId],
+  // Every ticked template, in the order the template list holds them.
+  const selectedTemplates = useMemo(
+    () => templates.filter((t) => selectedTemplateIds.includes(t.id)),
+    [templates, selectedTemplateIds],
   );
   // Session 24: the template the delete-confirmation modal is about to delete, if any -- looked up
   // once here so both the modal's confirmation text (shows its title) and confirmDelete's own
@@ -316,21 +331,15 @@ function Extension() {
   //  - Non-empty term: UNION of the server page results and any loaded product whose metafield
   //    (or other searchable field) values contain the term (case-insensitive), de-duplicated by id
   //    with server results first.
+  // The rows shown are exactly the current page Shopify returned, so paging, Select All and Select All In Stock all
+  // act on the same list. Only when Shopify returns nothing for a search (text that lives only in metafield values,
+  // which Shopify's search cannot see) are the already-loaded products that match it shown instead.
   const displayedProducts = useMemo<ProductData[]>(() => {
     const term = appliedSearch.trim();
-    if (term === '') {
+    if (term === '' || products.length > 0) {
       return products;
     }
-    const loadedList = Object.values(allLoadedProducts);
-    const result: ProductData[] = [...products];
-    const seen = new Set(result.map((p) => p.id));
-    for (const p of loadedList) {
-      if (!seen.has(p.id) && productMatchesQuery(p, term)) {
-        seen.add(p.id);
-        result.push(p);
-      }
-    }
-    return result;
+    return Object.values(allLoadedProducts).filter((p) => productMatchesQuery(p, term));
   }, [products, allLoadedProducts, appliedSearch]);
 
   // --------------------------------------------------------------------------------------------
@@ -353,6 +362,7 @@ function Extension() {
     if (typeof shop?.primaryDomain?.host === 'string') {
       setPrimaryDomain(shop.primaryDomain.host);
     }
+    setTemplateFolders(parseFolders(shop?.folders?.value));
     // Parse every shard and merge them in order (shard0 first) to reconstruct the full list.
     const shardValues = SHARD_KEYS.map((_key, index) => shop?.[`shard${index}`]?.value);
     let anyUnparseable = false;
@@ -464,6 +474,41 @@ function Extension() {
     return nextList;
   };
 
+  // Folder list read-mutate-write, same shape as mutateGlobalVars. Returns the written list or null (error already
+  // reported through `setError`).
+  const mutateFolders = async (
+    mutate: (current: TemplateFolder[]) => TemplateFolder[],
+    setError: (msg: string) => void,
+  ): Promise<TemplateFolder[] | null> => {
+    const ownerId = await ensureShopId(setError);
+    if (!ownerId) return null;
+    try {
+      const { data, errors: readErrors } = await shopify.query(GLOBALS_READ_QUERY, {
+        variables: { ns: TEMPLATE_NAMESPACE, key: FOLDERS_KEY },
+      });
+      if (readErrors?.length) {
+        setError(readErrors.map((e: any) => e.message).join(', '));
+        return null;
+      }
+      const next = mutate(parseFolders(data?.shop?.globals?.value));
+      const { data: writeData, errors: writeErrors } = await shopify.query(TEMPLATES_WRITE_MUTATION, {
+        variables: {
+          metafields: [{ ownerId, namespace: TEMPLATE_NAMESPACE, key: FOLDERS_KEY, type: 'json', value: JSON.stringify(next) }],
+        },
+      });
+      const message = formatGraphQLErrors(writeErrors, writeData?.metafieldsSet?.userErrors);
+      if (message) {
+        setError(message);
+        return null;
+      }
+      setTemplateFolders(next);
+      return next;
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save folders.');
+      return null;
+    }
+  };
+
   // History's own read-mutate-write flow (session 17), the same shape as mutateTemplateList above:
   // re-read the metafield immediately before writing (minimizing, not eliminating, the race window
   // against a concurrent staff action logging its own entry at the same time -- the same accepted
@@ -562,14 +607,15 @@ function Extension() {
   // Merge freshly loaded products into both the ref cache and the state map used by client-side
   // search, capped at LOADED_PRODUCTS_CACHE_LIMIT (evicting the oldest-loaded products first) so the
   // cache doesn't grow without bound across a very long session.
-  const rememberProducts = (list: ProductData[]): void => {
+  const rememberProducts = (list: ProductData[], replaceExisting = false): void => {
     if (list.length === 0) return;
     // Work out which products are genuinely new BEFORE the ref is updated. Re-visiting a page the
     // app has already loaded (for example clearing the search to return to the newest arrivals)
     // brings back the same ids, and replacing the state map in that case would hand every consumer
     // a brand-new object for no reason and churn the whole page.
     const { byId, order } = loadedProductsRef.current;
-    const freshProducts = list.filter((p) => !byId[p.id]);
+    // A refresh passes replaceExisting so already-known products are replaced too (quantities, prices).
+    const freshProducts = replaceExisting ? list : list.filter((p) => !byId[p.id]);
     const nextById = { ...byId };
     const nextOrder = [...order];
     for (const p of list) {
@@ -603,6 +649,7 @@ function Extension() {
     cursor: string | null,
     direction: 'forward' | 'backward',
     query: string,
+    replaceCached = false,
   ): Promise<void> => {
     // Ignore a repeat of the request that is already running (same direction, cursor, and query).
     const requestKey = `${direction}|${cursor ?? ''}|${query.trim()}`;
@@ -636,7 +683,7 @@ function Extension() {
         setProducts(pageProducts);
         setProductPageInfo(data.products.pageInfo);
         // Merge this page into the persistent loaded-products map for client-side search.
-        rememberProducts(pageProducts);
+        rememberProducts(pageProducts, replaceCached);
       }
     } catch (err: any) {
       if (productRequestRef.current.token === requestToken) {
@@ -762,14 +809,99 @@ function Extension() {
     }
   };
 
+  // Remember the main page across a reload (clicking through to a product and back unloads the extension). The
+  // saved view -- search text, selected products (variants, notes), selected templates, open folders -- is read
+  // from the extension's own storage on start and written (after a short pause) whenever any of it changes.
+  const [viewStateLoaded, setViewStateLoaded] = useState<boolean>(false);
+
   useEffect(() => {
     const init = async (): Promise<void> => {
+      try {
+        setDownloadMode(parseDownloadMode(await shopify.storage.get(DOWNLOAD_MODE_KEY)));
+        setSingleFileAsZip(parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY)));
+      } catch {
+        // No saved setting: the default (group by template) stays.
+      }
+      let saved: ViewState | null = null;
+      try {
+        saved = parseViewState(await shopify.storage.get(VIEW_STATE_KEY));
+      } catch {
+        saved = null;
+      }
+      const startSearch = saved ? saved.search : '';
+      const startQuery = searchQueryForShopify(startSearch);
+      if (saved) {
+        setProductSearch(startSearch);
+        setAppliedSearch(startQuery);
+        setSelectedTemplateIds(saved.templateIds);
+        setExpandedFolderIds(saved.expandedFolderIds);
+      }
       await fetchTemplates();
-      await fetchProducts(null, 'forward', '');
+      await fetchProducts(null, 'forward', startQuery);
+      if (saved && saved.productIds.length > 0) {
+        try {
+          const { products: restored } = await loadProductsByIds(saved.productIds, true);
+          const byId: Record<string, ProductData> = {};
+          for (const p of restored) byId[p.id] = p;
+          const kept = saved.productIds.filter((id) => byId[id]);
+          const picked: Record<string, ProductData> = {};
+          for (const id of kept) picked[id] = byId[id];
+          setSelectedProducts(picked);
+          const variants: Record<string, string[]> = {};
+          const notes: Record<string, string> = {};
+          for (const id of kept) {
+            if (saved.variantIds[id] && saved.variantIds[id].length > 0) variants[id] = saved.variantIds[id];
+            if (saved.notes[id]) notes[id] = saved.notes[id];
+          }
+          setSelectedVariantIds(variants);
+          setProductNotes(notes);
+        } catch {
+          // The saved products could not be re-read; start with an empty selection.
+        }
+      }
+      if (saved) {
+        setNoteObjects(saved.noteObjects);
+        setCurrentSelectionOrderIndex(saved.order);
+        currentSelectionOrderCounter.current = Math.max(0, ...Object.values(saved.order));
+      }
+      setViewStateLoaded(true);
       await loadSelections();
     };
     init();
   }, []);
+
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    const timer = setTimeout(() => {
+      const state = buildViewState({
+        search: productSearch,
+        productIds: Object.keys(selectedProducts),
+        variantIds: selectedVariantIds,
+        notes: productNotes,
+        noteObjects,
+        order: currentSelectionOrderIndex,
+        templateIds: selectedTemplateIds,
+        expandedFolderIds,
+      });
+      try {
+        const written = shopify.storage.set(VIEW_STATE_KEY, state);
+        if (written && typeof written.catch === 'function') written.catch(() => undefined);
+      } catch {
+        // Storage unavailable or full: the page simply isn't remembered.
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [
+    viewStateLoaded,
+    productSearch,
+    selectedProducts,
+    selectedVariantIds,
+    productNotes,
+    noteObjects,
+    currentSelectionOrderIndex,
+    selectedTemplateIds,
+    expandedFolderIds,
+  ]);
 
   // Run a search right now (cancelling any pending typed search).
   const applySearchNow = (text: string): void => {
@@ -785,6 +917,13 @@ function Extension() {
 
   const runSearch = (): void => {
     applySearchNow(productSearch);
+  };
+
+  // Empty the product search box and show the unfiltered product list again.
+  const clearSearch = (): void => {
+    setSearchNotice(null);
+    setProductSearch('');
+    applySearchNow('');
   };
 
   // The search box is a multi-line field so a pasted spreadsheet column keeps its line breaks. A paste with line
@@ -837,13 +976,30 @@ function Extension() {
   // Re-read everything the app shows from Shopify: templates, saved selections and their subtitles,
   // and the current page of products for the applied search term. Selections made in the app are
   // preserved; only the loaded data is refreshed.
+  // Re-read the products already in the Current Selection straight from Shopify and swap them in, so
+  // quantities, prices and titles are current. Products Shopify no longer returns are left as they were.
+  const refreshSelectedProductData = async (): Promise<void> => {
+    const ids = Object.keys(selectedProducts);
+    if (ids.length === 0) return;
+    const { products: fresh, error } = await loadProductsByIds(ids, true);
+    if (error || fresh.length === 0) return;
+    setSelectedProducts((prev) => {
+      const next = { ...prev };
+      for (const p of fresh) {
+        if (next[p.id]) next[p.id] = p;
+      }
+      return next;
+    });
+  };
+
   const refreshAll = async (): Promise<void> => {
     if (refreshing) return;
     setRefreshing(true);
     try {
       await fetchTemplates();
       await loadSelections();
-      await fetchProducts(null, 'forward', appliedSearch);
+      await fetchProducts(null, 'forward', appliedSearch, true);
+      await refreshSelectedProductData();
     } finally {
       setRefreshing(false);
     }
@@ -974,12 +1130,10 @@ function Extension() {
     });
   };
 
-  // The products each bulk-select button targets: the CURRENT SERVER PAGE only (`products`), never
-  // products that only show up in the table via the client-side metafield search union (see
-  // displayedProducts above) -- so a button can never silently select something the merchant hasn't
-  // scrolled to.
+  // The products each bulk-select button targets: exactly the rows on the page being viewed (displayedProducts), never
+  // products from another page, so the merchant pages over and selects more there.
   const bulkTargets = (mode: BulkSelectMode): ProductData[] =>
-    mode === 'shown' ? products : products.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
+    mode === 'shown' ? displayedProducts : displayedProducts.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
 
   const inStockDisplayedCount = bulkTargets('in-stock').length;
 
@@ -1057,7 +1211,7 @@ function Extension() {
   // Handlers: template list & editor navigation
   // --------------------------------------------------------------------------------------------
   const clearTemplateSelection = (): void => {
-    setSelectedTemplateId(null);
+    setSelectedTemplateIds([]);
   };
 
   const openNewTemplate = (): void => {
@@ -1192,9 +1346,12 @@ function Extension() {
                 <s-button onClick={() => onInsert(WRAP_BLOCK)}>Word wrap</s-button>
                 <s-button onClick={() => onInsert(REPEAT_BLOCK)}>Repeat</s-button>
                 <s-button onClick={() => onInsert(REPLACE_BLOCK)}>Replace</s-button>
+                <s-button onClick={() => onInsert(CASE_BLOCK)}>Case</s-button>
+                <s-button onClick={() => onInsert(STRIP_BLOCK)}>Strip</s-button>
                 <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
                 <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
                 <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
+                <s-button onClick={() => onInsert(IFELSE_BLOCK)}>Else if</s-button>
                 <s-button onClick={() => onInsert(COMMENT_BLOCK)}>Comment block</s-button>
                 <s-button onClick={() => onInsert(BREAK_TOKEN_BLOCK)}>Break</s-button>
                 <s-button onClick={() => onInsert(SKIP_TOKEN_BLOCK)}>Skip</s-button>
@@ -1261,6 +1418,8 @@ function Extension() {
     const checkedVariantIds =
       selectedVariantIds[p.id] && selectedVariantIds[p.id].length > 0 ? selectedVariantIds[p.id] : allVariantIds;
     const isSelected = Boolean(selectedProducts[p.id]);
+    // SKUs/barcodes typed or scanned into the search: the variant that matches one exactly is shaded.
+    const searchedValues = exactSearchValues(productSearch);
     const url = adminProductUrl(p.id, primaryDomain);
     const checkboxId = rowDomId('product-select', p.id);
     return (
@@ -1277,7 +1436,7 @@ function Extension() {
               <s-stack direction="inline" gap="small" alignItems="center">
                 {p.imageUrl ? <s-thumbnail size="small" src={p.imageUrl} alt={p.title} /> : null}
                 {url ? (
-                  <s-link href={url} target="_blank">
+                  <s-link href={url} onClick={(e: any) => e.stopPropagation()}>
                     <s-text type="strong">{p.title}</s-text>
                   </s-link>
                 ) : (
@@ -1300,15 +1459,21 @@ function Extension() {
                     Variants ({checkedVariantIds.length} of {p.allVariants.length} selected)
                   </s-text>
                   {p.allVariants.map((v: VariantData) => (
-                    <s-checkbox
+                    <s-box
                       key={v.id}
-                      label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
-                      accessibilityLabel={`Include variant ${v.title} of ${p.title}`}
-                      checked={checkedVariantIds.includes(v.id)}
-                      onChange={() =>
-                        toggleVariantChecked(p.id, allVariantIds, v.id, !checkedVariantIds.includes(v.id))
-                      }
-                    />
+                      padding="small-400"
+                      borderRadius="base"
+                      background={variantMatchesSearch(v, searchedValues) ? 'strong' : 'transparent'}
+                    >
+                      <s-checkbox
+                        label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
+                        accessibilityLabel={`Include variant ${v.title} of ${p.title}`}
+                        checked={checkedVariantIds.includes(v.id)}
+                        onChange={() =>
+                          toggleVariantChecked(p.id, allVariantIds, v.id, !checkedVariantIds.includes(v.id))
+                        }
+                      />
+                    </s-box>
                   ))}
                 </s-stack>
               ) : null}
@@ -1325,13 +1490,26 @@ function Extension() {
   // Called when a template row is clicked (the row's clickDelegate is the clickable holding its name): one click
   // selects it, two quick clicks on the same row open it in the editor.
   const handleTemplateRowClick = (tpl: TemplateData): void => {
-    const click = registerClick(lastTemplateClickRef.current, tpl.id, Date.now());
+    const before = lastTemplateClickRef.current;
+    const click = registerClick(before, tpl.id, Date.now());
     lastTemplateClickRef.current = click.next;
     if (click.isDouble) {
+      // The first click of the pair already toggled this template; put it back before opening the editor.
+      const wasSelected = templateWasSelectedRef.current;
+      setSelectedTemplateIds((prev: string[]) => {
+        const has = prev.includes(tpl.id);
+        if (has === wasSelected) return prev;
+        return wasSelected ? [...prev, tpl.id] : prev.filter((id: string) => id !== tpl.id);
+      });
       openEditTemplate(tpl);
       return;
     }
-    setSelectedTemplateId(tpl.id);
+    // The same physical click delivered twice must not toggle twice.
+    if (before !== null && click.next === before) return;
+    templateWasSelectedRef.current = selectedTemplateIds.includes(tpl.id);
+    setSelectedTemplateIds((prev: string[]) =>
+      prev.includes(tpl.id) ? prev.filter((id: string) => id !== tpl.id) : [...prev, tpl.id],
+    );
   };
 
   const openEditTemplate = (tpl: TemplateData): void => {
@@ -1363,8 +1541,8 @@ function Extension() {
     setEditorBody((prev) => insertIntoText(prev, token));
   };
 
-  // The global-variable editor's own Insert menus (same menus as the template editor, minus the Global variables
-  // section: a global cannot reference another global).
+  // The global-variable editor's own Insert menus (the same menus as the template editor: a global may use other
+  // globals).
   const insertIntoGlobalBody = (token: string): void => {
     setGlobalVarBodyDraft((prev) => insertIntoText(prev, token));
   };
@@ -1378,7 +1556,8 @@ function Extension() {
   // already re-render on completion everywhere else they're called.
   const refreshTemplatesAndProducts = (): void => {
     fetchTemplates();
-    fetchProducts(null, 'forward', appliedSearch);
+    fetchProducts(null, 'forward', appliedSearch, true);
+    refreshSelectedProductData();
   };
 
   const backToMain = (): void => {
@@ -1592,6 +1771,13 @@ function Extension() {
           pinnedAt: existingIndex >= 0 ? (currentList[existingIndex].pinnedAt ?? null) : null,
           fileBreak: editorFileBreak,
           mergeCondition: editorMergeCondition,
+          // Editing a template keeps it in its folder.
+          ...(existingIndex >= 0 && currentList[existingIndex].folderIds
+            ? {
+                folderIds: currentList[existingIndex].folderIds,
+                ...(typeof currentList[existingIndex].onMain === 'boolean' ? { onMain: currentList[existingIndex].onMain } : {}),
+              }
+            : {}),
         };
         return existingIndex >= 0
           ? currentList.map((t) => (t.id === savedTemplate.id ? savedTemplate : t))
@@ -1618,6 +1804,171 @@ function Extension() {
     } finally {
       setSaving(false);
     }
+  };
+
+  // --- Template folders and copies ---------------------------------------------------------------
+  // Two quick clicks on a folder open it once, not open-then-close.
+  const lastFolderClickRef = useRef<ClickRecord | null>(null);
+  const handleFolderClick = (folderId: string): void => {
+    const before = lastFolderClickRef.current;
+    const click = registerClick(before, folderId, Date.now());
+    lastFolderClickRef.current = click.next;
+    // The second click of a quick pair, or the same physical click delivered twice, does nothing.
+    if (click.isDouble || (before !== null && click.next === before)) return;
+    toggleFolderOpen(folderId);
+  };
+
+  // Change how multi-template downloads are packaged, and remember it for next time.
+  const chooseDownloadMode = (mode: MultiDownloadMode): void => {
+    setDownloadMode(mode);
+    try {
+      const written = shopify.storage.set(DOWNLOAD_MODE_KEY, mode);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+      // Storage unavailable: the choice lasts for this session only.
+    }
+  };
+
+  const chooseSingleFileAsZip = (asZip: boolean): void => {
+    setSingleFileAsZip(asZip);
+    try {
+      const written = shopify.storage.set(SINGLE_FILE_ZIP_KEY, asZip);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+      // Storage unavailable: the choice lasts for this session only.
+    }
+  };
+
+  const toggleFolderOpen = (folderId: string): void => {
+    setExpandedFolderIds((prev: string[]) =>
+      prev.includes(folderId) ? prev.filter((id: string) => id !== folderId) : [...prev, folderId],
+    );
+  };
+
+  const openAddFolder = (): void => {
+    setFolderModalId(null);
+    setFolderNameDraft('');
+    setFolderError(null);
+  };
+
+  const openRenameFolder = (folder: TemplateFolder): void => {
+    setFolderModalId(folder.id);
+    setFolderNameDraft(folder.name);
+    setFolderError(null);
+  };
+
+  const folderNameTaken = (name: string): boolean =>
+    templateFolders.some(
+      (f: TemplateFolder) => f.id !== folderModalId && f.name.trim().toLowerCase() === name.trim().toLowerCase(),
+    );
+
+  const saveFolderName = async (): Promise<void> => {
+    const name = folderNameDraft.trim();
+    if (name === '' || folderNameTaken(name)) return;
+    setFolderError(null);
+    if (folderModalId) {
+      await mutateFolders(
+        (current) => current.map((f) => (f.id === folderModalId ? { ...f, name } : f)),
+        setFolderError,
+      );
+      return;
+    }
+    const folder: TemplateFolder = { id: generateFolderId(), name };
+    const written = await mutateFolders((current) => [...current, folder], setFolderError);
+    if (written) setExpandedFolderIds((prev: string[]) => [...prev, folder.id]);
+  };
+
+  // Delete a folder; every template in it goes back to the main list.
+  const confirmDeleteFolder = async (): Promise<void> => {
+    const folderId = pendingDeleteFolderId;
+    setPendingDeleteFolderId(null);
+    if (!folderId) return;
+    setFolderError(null);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => withoutFolder(t, folderId)),
+      setFolderError,
+    );
+    if (!nextList) return;
+    setTemplates(nextList);
+    await mutateFolders((current) => current.filter((f) => f.id !== folderId), setFolderError);
+  };
+
+  // Add a template to a folder, or take it out of that folder (it can be in several; with none it is in the main list).
+  const setTemplateInFolder = async (templateId: string, folderId: string, inFolder: boolean): Promise<void> => {
+    setFolderError(null);
+    const nextList = await mutateTemplateList(
+      (currentList) =>
+        currentList.map((t) => (t.id !== templateId ? t : inFolder ? withFolder(t, folderId) : withoutFolder(t, folderId))),
+      setFolderError,
+    );
+    if (nextList) setTemplates(nextList);
+  };
+
+  // Put a template on, or take it off, the main page (it stays wherever else it is).
+  const setTemplateMain = async (templateId: string, on: boolean): Promise<void> => {
+    setFolderError(null);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => (t.id === templateId ? withMain(t, on) : t)),
+      setFolderError,
+    );
+    if (nextList) setTemplates(nextList);
+  };
+
+  const toggleFolderPin = async (folder: TemplateFolder): Promise<void> => {
+    setFolderError(null);
+    const now = Date.now();
+    await mutateFolders(
+      (current) =>
+        current.map((f) =>
+          f.id === folder.id ? { ...f, pinned: f.pinned !== true, pinnedAt: f.pinned !== true ? now : null } : f,
+        ),
+      setFolderError,
+    );
+  };
+
+  // Folder menu: put every SELECTED template in this folder (it stays in any other folders too), or take every SELECTED
+  // template out of this folder. Other templates are untouched.
+  const addSelectedToFolder = async (folderId: string): Promise<void> => {
+    setFolderError(null);
+    const picked = new Set(selectedTemplateIds);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => (picked.has(t.id) ? withFolder(t, folderId) : t)),
+      setFolderError,
+    );
+    if (!nextList) return;
+    setTemplates(nextList);
+    setExpandedFolderIds((prev: string[]) => (prev.includes(folderId) ? prev : [...prev, folderId]));
+  };
+
+  const removeSelectedFromFolder = async (folderId: string): Promise<void> => {
+    setFolderError(null);
+    const picked = new Set(selectedTemplateIds);
+    const nextList = await mutateTemplateList(
+      (currentList) => currentList.map((t) => (picked.has(t.id) ? withoutFolder(t, folderId) : t)),
+      setFolderError,
+    );
+    if (nextList) setTemplates(nextList);
+  };
+
+  // A new template with the same contents and the title plus " Copy", in the same folders and never pinned.
+  const copyTemplate = async (template: TemplateData): Promise<void> => {
+    setFolderError(null);
+    const title = `${template.title} Copy`;
+    const copy: TemplateData = {
+      id: generateTemplateId(title),
+      title,
+      body: template.body,
+      extension: template.extension,
+      pinned: false,
+      pinnedAt: null,
+      fileBreak: template.fileBreak,
+      mergeCondition: template.mergeCondition,
+      ...(template.folderIds && template.folderIds.length > 0
+        ? { folderIds: [...template.folderIds], ...(typeof template.onMain === 'boolean' ? { onMain: template.onMain } : {}) }
+        : {}),
+    };
+    const nextList = await mutateTemplateList((currentList) => [...currentList, copy], setFolderError);
+    if (nextList) setTemplates(nextList);
   };
 
   // Flip the pinned flag of one template and persist the whole list. The stored list is re-read
@@ -1681,9 +2032,7 @@ function Extension() {
       if (!nextList) {
         return;
       }
-      if (selectedTemplateId === pendingDeleteId) {
-        setSelectedTemplateId(null);
-      }
+      setSelectedTemplateIds((prev: string[]) => prev.filter((id: string) => id !== pendingDeleteId));
       // Session 24: deleting from the NEW editor-header delete button (as opposed to the template
       // list's own menu action) means the template just deleted is the one currently open here --
       // nothing left to edit, so return to the main view the same way Back does.
@@ -1705,48 +2054,11 @@ function Extension() {
   // --------------------------------------------------------------------------------------------
   // Derived view data: template list grouping, metafield tokens, storage label
   // --------------------------------------------------------------------------------------------
-  // The ordered template list to render, plus the index of the row that the pinned / unpinned
-  // separator is drawn immediately above (-1 when no separator should appear).
-  const templateGroups = useMemo<{ list: TemplateData[]; dividerIndex: number }>(() => {
-    const term = templateSearch.trim().toLowerCase();
-    const matched = !term
-      ? templates
-      : templates.filter(
-          (t) =>
-            t.title.toLowerCase().includes(term) ||
-            sanitizeExtension(t.extension).toLowerCase().includes(term),
-        );
-    // Templates are stored in creation order (oldest first, newest appended last), so 'old-new'
-    // keeps that order as-is and 'new-old' reverses it.
-    const applySelectedSort = (list: TemplateData[]): TemplateData[] => {
-      const sorted = [...list];
-      if (templateSort === 'new-old') {
-        sorted.reverse();
-      } else if (templateSort === 'a-z') {
-        sorted.sort((a, b) => a.title.localeCompare(b.title));
-      } else if (templateSort === 'z-a') {
-        sorted.sort((a, b) => b.title.localeCompare(a.title));
-      }
-      return sorted;
-    };
-    // While a search term is active, pinning is ignored so a pinned template behaves exactly like
-    // any other template, and no separator is drawn.
-    if (term) {
-      return { list: applySelectedSort(matched), dividerIndex: -1 };
-    }
-    // Pinned templates ALWAYS sort by when they were pinned, most recent first, regardless of the
-    // selected sort order. A template pinned before the timestamp was recorded has no `pinnedAt`
-    // and sorts to the bottom of the pinned group.
-    const pinned = matched
-      .filter((t) => t.pinned === true)
-      .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
-    // The selected sort order applies to the unpinned templates only.
-    const unpinned = applySelectedSort(matched.filter((t) => t.pinned !== true));
-    return {
-      list: [...pinned, ...unpinned],
-      dividerIndex: pinned.length > 0 && unpinned.length > 0 ? pinned.length : -1,
-    };
-  }, [templates, templateSearch, templateSort]);
+  // The ordered template list to render (see orderTemplateList).
+  const templateGroups = useMemo<{ items: TemplateListItem[] }>(
+    () => ({ items: orderTemplateList(templates, templateFolders, templateSearch, templateSort) }),
+    [templates, templateSearch, templateSort, templateFolders],
+  );
 
   // Always show the union of metafields across ALL currently loaded products, regardless of selection,
   // so every known metafield key is available to insert.
@@ -1801,11 +2113,11 @@ function Extension() {
   // are unaffected either way -- there is nothing to loop over with zero objects regardless of what
   // the body contains, so they still require a non-empty selection.
   const emptySelectionDownloadable =
-    selectedTemplate?.fileBreak === 'selection' &&
-    !templateNeedsSelectionObjects(selectedTemplate.body);
+    selectedTemplates.length > 0 &&
+    selectedTemplates.every((t) => t.fileBreak === 'selection' && !templateNeedsSelectionObjects(t.body));
   const canDownload =
     (selectedProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
-    selectedTemplate !== null;
+    selectedTemplates.length > 0;
 
   // Reactively compute the download href + filename from the current selection so a single click on
   // the download link downloads the file(s) directly (browser-native), with no separate generate step.
@@ -1818,28 +2130,40 @@ function Extension() {
     setDownload(null);
     setDownloadFailed(false);
     if (
-      !selectedTemplate ||
+      selectedTemplates.length === 0 ||
       (selectedProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
     ) {
       setDownloadProgress(null);
       return;
     }
-    const tpl = selectedTemplate;
+    const tpl = selectedTemplates[0];
     const prepare = async (): Promise<void> => {
       try {
         // A single Date captured once for this download, so every generated file shares the same date.
-        const plan = planOutputFiles(
-          tpl.title,
-          tpl.body,
-          tpl.extension,
-          selectedProductList,
-          noteObjects,
-          tpl.fileBreak,
-          tpl.mergeCondition,
-          primaryDomain,
-          new Date(),
-          globalBodiesByTitle,
-        );
+        const now = new Date();
+        const plan =
+          selectedTemplates.length === 1
+            ? planOutputFiles(
+                tpl.title,
+                tpl.body,
+                tpl.extension,
+                selectedProductList,
+                noteObjects,
+                tpl.fileBreak,
+                tpl.mergeCondition,
+                primaryDomain,
+                now,
+                globalBodiesByTitle,
+              )
+            : planMultiTemplateDownload(
+                selectedTemplates,
+                selectedProductList,
+                noteObjects,
+                primaryDomain,
+                now,
+                globalBodiesByTitle,
+                downloadMode,
+              );
         setDownloadProgress({ done: 0, total: plan.count, packaging: false });
         const files: ZipEntry[] = [];
         for (let index = 0; index < plan.count; index++) {
@@ -1886,15 +2210,19 @@ function Extension() {
         }
         if (plan.zipName == null) {
           const single = files[0];
-          const ext = sanitizeExtension(tpl.extension).toLowerCase();
-          // HTML/XML data links are rendered or blocked by the browser instead of saved; a generic
-          // binary type forces a real download (the file name keeps its extension).
-          const mediaType = ext === 'html' || ext === 'htm' || ext === 'xml' ? 'application/octet-stream' : mediaTypeForExtension(ext);
-          setDownload({
-            href: `data:${mediaType};charset=utf-8,${encodeURIComponent(single.content)}`,
-            name: single.name,
-            isZip: false,
-          });
+          if (singleFileAsZip) {
+            setDownload({
+              href: `data:application/zip;base64,${buildZipBase64([single])}`,
+              name: zipNameForFile(single.name),
+              isZip: true,
+            });
+          } else {
+            setDownload({
+              href: singleFileDataUrl(single.content),
+              name: single.name,
+              isZip: false,
+            });
+          }
           setDownloadProgress(null);
           return;
         }
@@ -1916,7 +2244,7 @@ function Extension() {
       }
     };
     prepare();
-  }, [selectedTemplate, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle]);
+  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
 
   // Whether the current selection is valid but the content could not be built.
   const downloadBuildFailed = canDownload && downloadFailed;
@@ -2009,11 +2337,12 @@ function Extension() {
   // (deleted products) are reported through the `missing` flag.
   const loadProductsByIds = async (
     ids: string[],
+    skipCache = false,
   ): Promise<{ products: ProductData[]; missing: boolean; error: string | null }> => {
     const found: Record<string, ProductData> = {};
     const toFetch: string[] = [];
     for (const id of ids) {
-      const cached = loadedProductsRef.current.byId[id];
+      const cached = skipCache ? undefined : loadedProductsRef.current.byId[id];
       if (cached) {
         found[id] = cached;
       } else {
@@ -2035,7 +2364,7 @@ function Extension() {
       const fetched: ProductData[] = (data?.nodes || [])
         .filter((node: any) => node && node.id)
         .map((node: any) => mapProduct(node));
-      rememberProducts(fetched);
+      rememberProducts(fetched, skipCache);
       for (const p of fetched) {
         found[p.id] = p;
       }
@@ -2057,6 +2386,7 @@ function Extension() {
     // Subset checkboxes always start empty: opening a selection selects nothing by default.
     setCheckedSelectionProducts({});
     setCheckedSelectionNotes({});
+    setReorderMode(false);
     setView('selection');
     if (slot === 'current') {
       setSelectionDraft(selectedProductList);
@@ -2144,12 +2474,6 @@ function Extension() {
       }
       return prev.map((n) => (n.id === noteId ? { ...n, note } : n));
     });
-  };
-
-  // Remove ONE note object from the open selection's working draft.
-  const removeNoteFromDraft = (noteId: string): void => {
-    setSelectionError(null);
-    setSelectionNoteDraft((prev) => prev.filter((n) => n.id !== noteId));
   };
 
   // Whether the open selection is one of the saved public slots (the subset checkboxes and the
@@ -2254,11 +2578,19 @@ function Extension() {
     }
   };
 
-  const clearSelectionDraft = (): void => {
+  // Remove the CHECKED products and notes from the open selection's draft (persisted on Save).
+  const clearCheckedFromSelectionDraft = (): void => {
     setSelectionError(null);
-    setSelectionDraft([]);
-    setSelectionNoteDraft([]);
-    setSelectionViewOrderIndex({});
+    setSelectionDraft((prev) => prev.filter((p) => !checkedSelectionProducts[p.id]));
+    setSelectionNoteDraft((prev) => prev.filter((n) => !checkedSelectionNotes[n.id]));
+    setSelectionViewOrderIndex((prev: Record<string, number>) => {
+      const next = { ...prev };
+      for (const id of Object.keys(checkedSelectionProducts)) delete next[id];
+      for (const id of Object.keys(checkedSelectionNotes)) delete next[id];
+      return next;
+    });
+    setCheckedSelectionProducts({});
+    setCheckedSelectionNotes({});
   };
 
   const selectionSubtitleFor = (slot: PublicSelectionSlotId): string =>
@@ -2312,13 +2644,6 @@ function Extension() {
       renumbered[row.id] = i;
     });
     setSelectionViewOrderIndex(renumbered);
-  };
-
-  // Remove ONE product from the open selection's working draft. The change is a draft edit; it is
-  // only persisted when the merchant uses Save.
-  const removeFromSelectionDraft = (productId: string): void => {
-    setSelectionError(null);
-    setSelectionDraft((prev) => prev.filter((p) => p.id !== productId));
   };
 
   // Load this selection into the main page. In a PUBLIC selection only the CHECKED products and
@@ -2710,7 +3035,8 @@ function Extension() {
           </s-stack>
 
           <s-text-area
-            label="Body"ssibilityVisibility="exclusive"
+            label="Body"
+            labelAccessibilityVisibility="exclusive"
             value={editorBody}
             rows={16}
             maxLength={1000000}
@@ -2718,6 +3044,14 @@ function Extension() {
             autocomplete="off"
             onInput={(e: any) => setEditorBody(e.currentTarget.value)}
           />
+          {bracesBalanced(stripComments(editorBody)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                A tag in this template is missing its closing braces, or has an extra pair. Text next to it will not
+                render as intended. Check each opening pair of braces has its closing pair.
+              </s-text>
+            </s-banner>
+          )}
 
           <s-text-field
             label="Merge IF:"
@@ -2905,6 +3239,23 @@ function Extension() {
     </s-page>
   );
 
+  // Tick/untick one variant of a product in the open selection's draft. The last ticked variant can't be
+  // unticked (a product needs at least one).
+  const setSelectionDraftVariant = (productId: string, variantId: string, checked: boolean): void => {
+    setSelectionDraft((prev) =>
+      prev.map((p: ProductData) => {
+        if (p.id !== productId) return p;
+        const has = p.variants.some((v: VariantData) => v.id === variantId);
+        if (has === checked) return p;
+        const ids = new Set(p.variants.map((v: VariantData) => v.id));
+        if (checked) ids.add(variantId);
+        else ids.delete(variantId);
+        if (ids.size === 0) return p;
+        return { ...p, variants: p.allVariants.filter((v: VariantData) => ids.has(v.id)) };
+      }),
+    );
+  };
+
   const renderSelectionView = () => (
     <s-page heading={selectionSlotLabel(selectionSlot!)} inlineSize="large">
       <s-stack slot="header-actions" direction="inline" gap="base">
@@ -2925,8 +3276,8 @@ function Extension() {
         >
           Refresh
         </s-button>
-        <s-button onClick={clearSelectionDraft} disabled={selectionDraft.length === 0}>
-          Clear Selection
+        <s-button onClick={clearCheckedFromSelectionDraft} disabled={checkedItemCount === 0}>
+          Clear Selected
         </s-button>
         <s-button
           onClick={loadSelectionIntoCurrent}
@@ -2947,6 +3298,13 @@ function Extension() {
         </s-button>
         <s-button loading={selectionSaving} onClick={saveSelectionDraft}>
           Save
+        </s-button>
+        <s-button
+          variant={reorderMode ? 'primary' : undefined}
+          accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
+          onClick={() => setReorderMode((on: boolean) => !on)}
+        >
+          Reorder
         </s-button>
       </s-stack>
 
@@ -2992,17 +3350,15 @@ function Extension() {
               value={selectionSearch}
               onInput={(e: any) => setSelectionSearch(e.currentTarget.value)}
             />
-            {isPublicSelection ? (
-              <s-stack direction="inline" gap="small" alignItems="center">
-                <s-button
-                  onClick={toggleSelectAllInSelection}
-                  disabled={selectionDraft.length + selectionNoteDraft.length === 0}
-                >
-                  {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
-                </s-button>
-                <s-text color="subdued">{checkedItemCount} selected</s-text>
-              </s-stack>
-            ) : null}
+            <s-stack direction="inline" gap="small" alignItems="center">
+              <s-button
+                onClick={toggleSelectAllInSelection}
+                disabled={selectionDraft.length + selectionNoteDraft.length === 0}
+              >
+                {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
+              </s-button>
+              <s-text color="subdued">{checkedItemCount} selected</s-text>
+            </s-stack>
           </s-stack>
         </s-box>
 
@@ -3012,13 +3368,12 @@ function Extension() {
               regardless of actual add order. */}
         <s-table loading={selectionLoading}>
           <s-table-header-row>
-            {isPublicSelection ? <s-table-header>Use</s-table-header> : null}
+            <s-table-header>Use</s-table-header>
             <s-table-header listSlot="primary">Item</s-table-header>
             <s-table-header>Handle</s-table-header>
             <s-table-header>Qty</s-table-header>
             <s-table-header>Note</s-table-header>
-            <s-table-header>Order</s-table-header>
-            <s-table-header>Remove</s-table-header>
+            {reorderMode ? <s-table-header>Order</s-table-header> : null}
           </s-table-header-row>
           <s-table-body>
             {selectionRowsFiltered.length === 0 && !selectionLoading ? (
@@ -3034,8 +3389,7 @@ function Extension() {
                 <s-table-cell />
                 <s-table-cell />
                 <s-table-cell />
-                <s-table-cell />
-                {isPublicSelection ? <s-table-cell /> : null}
+                {reorderMode ? <s-table-cell /> : null}
               </s-table-row>
             ) : (
               selectionRowsFiltered.map((row: SelectionRow) => {
@@ -3044,10 +3398,10 @@ function Extension() {
                 const label = row.kind === 'product' ? row.product.title : 'Note';
                 return (
                   <s-table-row key={row.id}>
-                    {isPublicSelection ? (
+                    {(
                       <s-table-cell>
                         <s-checkbox
-                          accessibilityLabel={`Include ${label} when loading`}
+                          accessibilityLabel={`Select ${label}`}
                           checked={Boolean(
                             row.kind === 'product'
                               ? checkedSelectionProducts[row.id]
@@ -3060,7 +3414,7 @@ function Extension() {
                           }
                         />
                       </s-table-cell>
-                    ) : null}
+                    )}
                     <s-table-cell>
                       {row.kind === 'product' ? (
                         <s-stack direction="inline" gap="small" alignItems="center">
@@ -3071,16 +3425,36 @@ function Extension() {
                               alt={row.product.title}
                             />
                           ) : null}
-                          {adminProductUrl(row.product.id, primaryDomain) ? (
-                            <s-link
-                              href={adminProductUrl(row.product.id, primaryDomain)!}
-                              target="_blank"
-                            >
+                          <s-stack gap="small-400">
+                            {adminProductUrl(row.product.id, primaryDomain) ? (
+                              <s-link
+                                href={adminProductUrl(row.product.id, primaryDomain)!}
+                                onClick={(e: any) => e.stopPropagation()}
+                              >
+                                <s-text type="strong">{row.product.title}</s-text>
+                              </s-link>
+                            ) : (
                               <s-text type="strong">{row.product.title}</s-text>
-                            </s-link>
-                          ) : (
-                            <s-text type="strong">{row.product.title}</s-text>
-                          )}
+                            )}
+                            {row.product.allVariants.length > 1 ? (
+                              <s-stack gap="small-200">
+                                <s-text color="subdued">
+                                  Variants ({row.product.variants.length} of {row.product.allVariants.length} selected)
+                                </s-text>
+                                {row.product.allVariants.map((v: VariantData) => (
+                                  <s-checkbox
+                                    key={v.id}
+                                    label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
+                                    accessibilityLabel={`Include variant ${v.title} of ${row.product.title}`}
+                                    checked={row.product.variants.some((x: VariantData) => x.id === v.id)}
+                                    onChange={(e: any) =>
+                                      setSelectionDraftVariant(row.product.id, v.id, e.currentTarget.checked)
+                                    }
+                                  />
+                                ))}
+                              </s-stack>
+                            ) : null}
+                          </s-stack>
                         </s-stack>
                       ) : (
                         <s-text type="strong">📝 Note</s-text>
@@ -3111,6 +3485,7 @@ function Extension() {
                         }
                       />
                     </s-table-cell>
+                    {reorderMode ? (
                     <s-table-cell>
                       {/* Reordering uses move controls because Polaris has no drag-and-drop
                             component and the sandbox exposes no HTML5 drag events. Moves are
@@ -3133,18 +3508,7 @@ function Extension() {
                         />
                       </s-stack>
                     </s-table-cell>
-                    <s-table-cell>
-                      <s-button
-                        icon="x"
-                        variant="tertiary"
-                        accessibilityLabel={`Remove ${label}`}
-                        onClick={() =>
-                          row.kind === 'product'
-                            ? removeFromSelectionDraft(row.id)
-                            : removeNoteFromDraft(row.id)
-                        }
-                      />
-                    </s-table-cell>
+                    ) : null}
                   </s-table-row>
                 );
               })
@@ -3189,7 +3553,175 @@ function Extension() {
     </s-page>
   );
 
-  const renderMainView = () => (
+  // One template row; templates inside an expanded folder are indented.
+  // A vertical line down the left of each level of folder nesting, so templates grouped in a folder read as a unit.
+  const withFolderLines = (depth: number, content: any) => {
+    let wrapped = content;
+    for (let level = 0; level < depth; level++) {
+      wrapped = (
+        <s-box borderWidth="none none none base" borderStyle="solid" borderColor="strong" paddingInlineStart="base">
+          {wrapped}
+        </s-box>
+      );
+    }
+    return wrapped;
+  };
+
+  // One template row. `depth` is how many folders deep it is shown (0 = main list) and `scope` the folder it is listed
+  // under (a template in several folders appears once under each, so ids and keys must differ per appearance).
+  const renderTemplateRow = (tpl: TemplateData, depth: number, scope: string) => {
+    const isSelected = selectedTemplateIds.includes(tpl.id);
+    const selectId = rowDomId(`template-select-${scope}`, tpl.id);
+    const menuId = `tpl-menu-${rowDomId(scope, tpl.id)}`;
+    return (
+                    <s-table-row key={`${scope}-${tpl.id}`} clickDelegate={selectId}>
+                      <s-table-cell>
+                        {withFolderLines(
+                          depth,
+                          <s-clickable id={selectId} onClick={() => handleTemplateRowClick(tpl)}>
+                            <s-stack direction="inline" gap="small" alignItems="center">
+                              <s-text type={isSelected ? 'strong' : undefined}>
+                                {isSelected ? '✓ ' : ''}
+                                {tpl.title || 'Untitled'}
+                              </s-text>
+                              <s-text color="subdued">.{sanitizeExtension(tpl.extension)}</s-text>
+                            </s-stack>
+                          </s-clickable>,
+                        )}
+                      </s-table-cell>
+                      <s-table-cell>
+                        <s-button
+                          icon="menu-horizontal"
+                          variant={tpl.pinned ? 'primary' : undefined}
+                          loading={pinningId === tpl.id}
+                          accessibilityLabel={`Actions for ${tpl.title}${tpl.pinned ? ' (pinned)' : ''}`}
+                          commandFor={menuId}
+                        />
+                        <s-menu id={menuId} accessibilityLabel="Template actions">
+                          <s-button icon="edit" onClick={() => openEditTemplate(tpl)}>
+                            Edit template
+                          </s-button>
+                          <s-button icon="duplicate" onClick={() => copyTemplate(tpl)}>
+                            Copy template
+                          </s-button>
+                          <s-button
+                            icon="folder"
+                            commandFor="move-template-modal"
+                            command="--show"
+                            onClick={() => setMovingTemplateId(tpl.id)}
+                          >
+                            Manage
+                          </s-button>
+                          <s-button
+                            icon={tpl.pinned ? 'pin-remove' : 'pin'}
+                            onClick={() => togglePin(tpl)}
+                          >
+                            {tpl.pinned ? 'Unpin template' : 'Pin template'}
+                          </s-button>
+                          <s-button
+                            icon="delete"
+                            tone="critical"
+                            commandFor="delete-template-modal"
+                            onClick={() => openDeleteModal(tpl.id)}
+                          >
+                            Delete template
+                          </s-button>
+                        </s-menu>
+                      </s-table-cell>
+                    </s-table-row>
+    );
+  };
+
+  const renderFolderRow = (folder: TemplateFolder, open: boolean) => {
+    const toggleId = rowDomId('folder-toggle', folder.id);
+    return (
+                    <s-table-row key={`folder-${folder.id}`} clickDelegate={toggleId}>
+                      <s-table-cell>
+                        <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
+                          <s-stack direction="inline" gap="small" alignItems="center">
+                            <s-heading>{open ? '▼' : '▶'}</s-heading>
+                            <s-heading>{folder.name}</s-heading>
+                          </s-stack>
+                        </s-clickable>
+                      </s-table-cell>
+                      <s-table-cell>
+                        <s-button
+                          icon="menu-horizontal"
+                          variant={folder.pinned ? 'primary' : undefined}
+                          accessibilityLabel={`Actions for folder ${folder.name}${folder.pinned ? ' (pinned)' : ''}`}
+                          commandFor={`folder-menu-${folder.id}`}
+                        />
+                        <s-menu id={`folder-menu-${folder.id}`} accessibilityLabel="Folder actions">
+                          <s-button
+                            icon={folder.pinned ? 'pin-remove' : 'pin'}
+                            onClick={() => toggleFolderPin(folder)}
+                          >
+                            {folder.pinned ? 'Unpin folder' : 'Pin folder'}
+                          </s-button>
+                          <s-button
+                            disabled={selectedTemplateIds.length === 0}
+                            onClick={() => addSelectedToFolder(folder.id)}
+                          >
+                            Add selected to folder
+                          </s-button>
+                          <s-button
+                            disabled={selectedTemplateIds.length === 0}
+                            onClick={() => removeSelectedFromFolder(folder.id)}
+                          >
+                            Remove selected from folder
+                          </s-button>
+                          <s-button
+                            commandFor="folder-name-modal"
+                            command="--show"
+                            onClick={() => openRenameFolder(folder)}
+                          >
+                            Rename folder
+                          </s-button>
+                          <s-button
+                            tone="critical"
+                            commandFor="delete-folder-modal"
+                            command="--show"
+                            onClick={() => setPendingDeleteFolderId(folder.id)}
+                          >
+                            Delete folder
+                          </s-button>
+                        </s-menu>
+                      </s-table-cell>
+                    </s-table-row>
+    );
+  };
+
+  // Every row of the template list as ONE flat array (a folder row, then its templates when it is open), so the rows
+  // keep their order inside the table body.
+  // `signature` names the rows in order: the table is keyed by it, so any change to which rows are shown or in what
+  // order rebuilds the table from scratch (rows are never moved around inside a live table, which the admin's table
+  // does not always reorder correctly).
+  const renderTemplateRows = (): { rows: any[]; signature: string } => {
+    const rows: any[] = [];
+    const ids: string[] = [];
+    const searching = templateSearch.trim() !== '';
+    for (const item of templateGroups.items) {
+      if (item.kind === 'template') {
+        rows.push(renderTemplateRow(item.tpl, 0, 'main'));
+        ids.push(`main-${item.tpl.id}`);
+        continue;
+      }
+      const open = searching || expandedFolderIds.includes(item.folder.id);
+      rows.push(renderFolderRow(item.folder, open));
+      ids.push(`folder-${item.folder.id}-${open ? 'open' : 'closed'}`);
+      if (open) {
+        for (const tpl of item.list) {
+          rows.push(renderTemplateRow(tpl, 1, item.folder.id));
+          ids.push(`${item.folder.id}-${tpl.id}`);
+        }
+      }
+    }
+    return { rows, signature: ids.join('|') };
+  };
+
+  const renderMainView = () => {
+    const templateTable = renderTemplateRows();
+    return (
     <s-page heading="Template to File" inlineSize="large">
       <s-stack slot="header-actions" direction="inline" gap="base" justifyContent="space-between">
         {/* Being last in a single left-anchored stack only pushes Settings after the other
@@ -3202,6 +3734,9 @@ function Extension() {
         <s-stack direction="inline" gap="base">
           <s-button onClick={clearProductSelection}>Clear Product Selection</s-button>
           <s-button onClick={clearTemplateSelection}>Clear Template Selection</s-button>
+          <s-button onClick={clearSearch} disabled={productSearch === '' && appliedSearch === ''}>
+            Clear Search
+          </s-button>
           <s-button loading={refreshing} disabled={refreshing} onClick={refreshAll}>
             Refresh Page
           </s-button>
@@ -3261,7 +3796,7 @@ function Extension() {
                 <s-heading>Products</s-heading>
                 <s-stack direction="inline" gap="small" alignItems="center">
                   <s-text color="subdued">
-                    {formatSelectionCount(currentSelectionVariantCount, noteObjects.length)}{' '}
+                    {formatSelectedSummary(currentSelectionVariantCount, noteObjects.length, selectedTemplates.length)}{' '}
                     selected
                   </s-text>
                   <s-button icon="caret-down" commandFor="selections-menu">
@@ -3392,9 +3927,15 @@ function Extension() {
                   <s-text color="subdued">{storageLabel}</s-text>
                 </s-stack>
                 <s-stack direction="inline" gap="small" alignItems="center">
-                  <s-button icon="plus" accessibilityLabel="Add template" onClick={openNewTemplate}>
+                  <s-button icon="plus" accessibilityLabel="Add a template or folder" commandFor="template-add-menu">
                     Add
                   </s-button>
+                  <s-menu id="template-add-menu" accessibilityLabel="Add">
+                    <s-button onClick={openNewTemplate}>Add template</s-button>
+                    <s-button commandFor="folder-name-modal" command="--show" onClick={openAddFolder}>
+                      Add folder
+                    </s-button>
+                  </s-menu>
                   <s-button
                     icon="sort"
                     accessibilityLabel="Sort templates"
@@ -3448,6 +3989,14 @@ function Extension() {
             </s-box>
           ) : null}
 
+          {folderError ? (
+            <s-box padding="base">
+              <s-banner tone="critical" heading="Could not update templates" dismissible onDismiss={() => setFolderError(null)}>
+                <s-text>{folderError}</s-text>
+              </s-banner>
+            </s-box>
+          ) : null}
+
           {pinError ? (
             <s-box padding="base">
               <s-banner tone="critical" heading="Could not update pinned template">
@@ -3471,7 +4020,7 @@ function Extension() {
             <s-box padding="base">
               <s-spinner accessibilityLabel="Loading templates" />
             </s-box>
-          ) : templateGroups.list.length === 0 ? (
+          ) : templateGroups.items.length === 0 ? (
             <s-box padding="base">
               <s-text color="subdued">
                 {templates.length === 0
@@ -3483,64 +4032,119 @@ function Extension() {
             // Each row's clickDelegate is the clickable holding its name, so a click ANYWHERE on the row selects
             // the template (and two quick clicks open it); the table supplies the hover highlight. Pinned
             // templates are listed first and keep the blue actions button.
-            <s-table>
+            <s-table key={templateTable.signature}>
               <s-table-header-row>
                 <s-table-header listSlot="primary">Template</s-table-header>
                 <s-table-header listSlot="inline">Actions</s-table-header>
               </s-table-header-row>
               <s-table-body>
-                {templateGroups.list.map((tpl) => {
-                  const isSelected = tpl.id === selectedTemplateId;
-                  const selectId = rowDomId('template-select', tpl.id);
-                  return (
-                    <s-table-row key={tpl.id} clickDelegate={selectId}>
-                      <s-table-cell>
-                        <s-clickable id={selectId} onClick={() => handleTemplateRowClick(tpl)}>
-                          <s-stack direction="inline" gap="small" alignItems="center">
-                            <s-text type={isSelected ? 'strong' : undefined}>
-                              {isSelected ? '✓ ' : ''}
-                              {tpl.title || 'Untitled'}
-                            </s-text>
-                            <s-text color="subdued">.{sanitizeExtension(tpl.extension)}</s-text>
-                          </s-stack>
-                        </s-clickable>
-                      </s-table-cell>
-                      <s-table-cell>
-                        <s-button
-                          icon="menu-horizontal"
-                          variant={tpl.pinned ? 'primary' : undefined}
-                          loading={pinningId === tpl.id}
-                          accessibilityLabel={`Actions for ${tpl.title}${tpl.pinned ? ' (pinned)' : ''}`}
-                          commandFor={`tpl-menu-${tpl.id}`}
-                        />
-                        <s-menu id={`tpl-menu-${tpl.id}`} accessibilityLabel="Template actions">
-                          <s-button icon="edit" onClick={() => openEditTemplate(tpl)}>
-                            Edit template
-                          </s-button>
-                          <s-button
-                            icon={tpl.pinned ? 'pin-remove' : 'pin'}
-                            onClick={() => togglePin(tpl)}
-                          >
-                            {tpl.pinned ? 'Unpin template' : 'Pin template'}
-                          </s-button>
-                          <s-button
-                            icon="delete"
-                            tone="critical"
-                            commandFor="delete-template-modal"
-                            onClick={() => openDeleteModal(tpl.id)}
-                          >
-                            Delete template
-                          </s-button>
-                        </s-menu>
-                      </s-table-cell>
-                    </s-table-row>
-                  );
-                })}
+                {templateTable.rows}
               </s-table-body>
             </s-table>
           )}
         </s-section>
       </s-grid>
+
+      <s-modal id="folder-name-modal" heading={folderModalId ? 'Rename folder' : 'New folder'}>
+        <s-stack gap="small">
+          <s-text-field
+            label="Folder name"
+            value={folderNameDraft}
+            error={
+              folderNameDraft.trim() !== '' && folderNameTaken(folderNameDraft)
+                ? 'A folder with that name already exists'
+                : undefined
+            }
+            onInput={(e: any) => setFolderNameDraft(e.currentTarget.value)}
+          />
+        </s-stack>
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          disabled={folderNameDraft.trim() === '' || folderNameTaken(folderNameDraft)}
+          commandFor="folder-name-modal"
+          command="--hide"
+          onClick={saveFolderName}
+        >
+          {folderModalId ? 'Rename' : 'Create'}
+        </s-button>
+        <s-button slot="secondary-actions" variant="secondary" commandFor="folder-name-modal" command="--hide">
+          Cancel
+        </s-button>
+      </s-modal>
+
+      <s-modal id="move-template-modal" heading="Manage template">
+        <s-stack gap="small">
+          <s-text color="subdued">
+            {movingTemplateId
+              ? `Choose the folders "${templates.find((t) => t.id === movingTemplateId)?.title || ''}" is in. It can be on the main page or in any number of folders.`
+              : ''}
+          </s-text>
+          {(() => {
+            const managed = templates.find((t) => t.id === movingTemplateId);
+            const onMainPage = managed ? isInMainList(managed, templateFolders) : false;
+            return (
+              <s-stack gap="small">
+                <s-checkbox
+                  label="Main page"
+                  checked={onMainPage}
+                  disabled={!managed || !templateFolders.some((f) => isInFolder(managed, f.id))}
+                  onChange={(e: any) => {
+                    // The template can also be in folders. It can't be taken off the main page while it is in no folder
+                    // (it has to be somewhere): tick a folder first.
+                    const want = Boolean(e.currentTarget.checked);
+                    if (!managed || want === onMainPage) return;
+                    if (!want && !templateFolders.some((f) => isInFolder(managed, f.id))) return;
+                    setTemplateMain(managed.id, want);
+                  }}
+                />
+                {templateFolders.length === 0 ? (
+                  <s-text color="subdued">No folders yet. Use Add &gt; Add folder to create one.</s-text>
+                ) : (
+                  templateFolders.map((folder: TemplateFolder) => {
+                    const inFolder = managed ? isInFolder(managed, folder.id) : false;
+                    return (
+                      <s-checkbox
+                        key={folder.id}
+                        label={folder.name}
+                        checked={inFolder}
+                        onChange={(e: any) => {
+                          // The checkbox reports the state it now has; an echo of the state we already have is ignored.
+                          const want = Boolean(e.currentTarget.checked);
+                          if (!managed || want === inFolder) return;
+                          setTemplateInFolder(managed.id, folder.id, want);
+                        }}
+                      />
+                    );
+                  })
+                )}
+              </s-stack>
+            );
+          })()}
+        </s-stack>
+        <s-button slot="primary-action" variant="primary" commandFor="move-template-modal" command="--hide">
+          Done
+        </s-button>
+      </s-modal>
+
+      <s-modal id="delete-folder-modal" heading="Delete folder?">
+        <s-text>
+          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates move back to the main list; none are deleted.`}
+        </s-text>
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          tone="critical"
+          commandFor="delete-folder-modal"
+          command="--hide"
+          onClick={confirmDeleteFolder}
+        >
+          Delete folder
+        </s-button>
+        <s-button slot="secondary-actions" variant="secondary" commandFor="delete-folder-modal" command="--hide">
+          Cancel
+        </s-button>
+      </s-modal>
 
       <s-modal id="note-modal" heading="New note">
         <s-stack gap="small">
@@ -3633,7 +4237,8 @@ function Extension() {
         </s-button>
       </s-modal>
     </s-page>
-  );
+    );
+  };
 
   // History (session 17): a read-only combined product+note view, built the same way the Selection
   // view's own combined table is (combineSelectionRows/SelectionRow/productMatchesQuery/
@@ -3742,7 +4347,7 @@ function Extension() {
                               {adminProductUrl(row.product.id, primaryDomain) ? (
                                 <s-link
                                   href={adminProductUrl(row.product.id, primaryDomain)!}
-                                  target="_blank"
+                                  onClick={(e: any) => e.stopPropagation()}
                                 >
                                   <s-text type="strong">{row.product.title}</s-text>
                                 </s-link>
@@ -3784,10 +4389,63 @@ function Extension() {
                 Syntax Guide
               </s-button>
               <s-button onClick={openGlobalVarsPage}>Global Vars</s-button>
+              <s-button commandFor="download-settings-modal" command="--show">
+                Download Settings
+              </s-button>
             </s-stack>
           </s-box>
         </s-section>
       </s-grid>
+
+      <s-modal id="download-settings-modal" heading="Download Settings">
+        <s-stack gap="base">
+          <s-text>How should a download with several templates selected be packaged?</s-text>
+          <s-choice-list
+            label="Multiple templates"
+            labelAccessibilityVisibility="exclusive"
+            name="download-mode"
+            onChange={(e: any) => {
+              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
+              if (value === 'grouped' || value === 'alternate') chooseDownloadMode(value);
+            }}
+          >
+            <s-choice value="grouped" selected={downloadMode === 'grouped'}>
+              Group downloads by Template
+            </s-choice>
+            <s-choice value="alternate" selected={downloadMode === 'alternate'}>
+              Alternate Templates Every Selection
+            </s-choice>
+          </s-choice-list>
+          <s-choice-list
+            label="A download that is one file"
+            name="single-file-download"
+            onChange={(e: any) => {
+              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
+              if (value === 'zip' || value === 'file') chooseSingleFileAsZip(value === 'zip');
+            }}
+          >
+            <s-choice value="zip" selected={singleFileAsZip}>
+              Wrap it in a .zip (always downloads)
+            </s-choice>
+            <s-choice value="file" selected={!singleFileAsZip}>
+              Download the file itself (some browsers ignore this)
+            </s-choice>
+          </s-choice-list>
+          <s-text color="subdued">
+            {downloadMode === 'grouped'
+              ? 'One zip (multiple-templates-DATE) holding each template’s usual files or folder.'
+              : 'Files are numbered so each product’s files from every template sit together; templates of different types go in separate folders.'}
+          </s-text>
+        </s-stack>
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          commandFor="download-settings-modal"
+          command="--hide"
+        >
+          Done
+        </s-button>
+      </s-modal>
 
       <s-modal id="syntax-guide-modal" heading="Syntax Guide" size="large">
         <s-text-area
@@ -3955,7 +4613,15 @@ function Extension() {
             placeholder="What {{ $global:TITLE }} should evaluate to. Place {{ insert }} where you want to insert a variable, then choose it from the Insert menus above."
             onInput={(e: any) => setGlobalVarBodyDraft(e.currentTarget.value)}
           />
-          {renderInsertMenus('global-', insertIntoGlobalBody, false)}
+          {bracesBalanced(stripComments(globalVarBodyDraft)) ? null : (
+            <s-banner tone="warning" heading="Unbalanced double curly braces">
+              <s-text>
+                This value has an opening pair of braces without its closing pair, or an extra closing pair. Used in a
+                template it would be replaced by an error message, because it would otherwise break the tag around it.
+              </s-text>
+            </s-banner>
+          )}
+          {renderInsertMenus('global-', insertIntoGlobalBody, true)}
           <s-text color="subdued">
             Reference a global variable in any template with {'{{ $global:'}
             {globalVarTitleDraft.trim() || 'TITLE'}

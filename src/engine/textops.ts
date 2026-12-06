@@ -74,3 +74,164 @@ export function applyInsert(
     beforeChars.slice(0, splitAt).join('') + inner + beforeChars.slice(splitAt).join('') + after
   );
 }
+
+// ---------------------------------------------------------------------------------------------
+// {{ #case=CASE }} and {{ #strip=TYPE }}.
+
+const isUpperChar = (c: string): boolean => c.toLowerCase() !== c && c.toUpperCase() === c;
+const isLowerChar = (c: string): boolean => c.toUpperCase() !== c && c.toLowerCase() === c;
+const isDigitChar = (c: string): boolean => (c >= '0' && c <= '9') || (c >= '\uff10' && c <= '\uff19');
+const isSpaceChar = (c: string): boolean => /\s/.test(c);
+
+// Letters: anything with a case, plus the common caseless scripts (Hebrew/Arabic, kana, CJK, Hangul).
+function isLetterChar(c: string): boolean {
+  if (c.toLowerCase() !== c.toUpperCase()) return true;
+  const code = c.charCodeAt(0);
+  return (
+    code === 0xaa || code === 0xb5 || code === 0xba ||
+    (code >= 0x0590 && code <= 0x06ff) ||
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af)
+  );
+}
+
+// Symbols: punctuation, currency, maths, arrows, dingbats, emoji and similar signs (not letters, digits or spaces).
+function isSymbolChar(c: string): boolean {
+  const code = c.codePointAt(0) as number;
+  if (code < 0x80) {
+    return (code >= 0x21 && code <= 0x2f) || (code >= 0x3a && code <= 0x40) || (code >= 0x5b && code <= 0x60) || (code >= 0x7b && code <= 0x7e);
+  }
+  if (code >= 0xa1 && code <= 0xbf) return [0xaa, 0xb2, 0xb3, 0xb5, 0xb9, 0xba, 0xbc, 0xbd, 0xbe].indexOf(code) === -1;
+  if (code === 0xd7 || code === 0xf7) return true;
+  if (code >= 0x2010 && code <= 0x2bff) return true;
+  if (code >= 0x3001 && code <= 0x303f) return true;
+  if (code >= 0xfe30 && code <= 0xfe6f) return true;
+  if ((code >= 0xff01 && code <= 0xff0f) || (code >= 0xff1a && code <= 0xff20) || (code >= 0xff3b && code <= 0xff40) || (code >= 0xff5b && code <= 0xff65)) return true;
+  return code >= 0x1f000;
+}
+
+const ASCII_FOLD: Record<string, string> = {
+  '\u00df': 'ss', '\u00e6': 'ae', '\u00c6': 'AE', '\u0153': 'oe', '\u0152': 'OE', '\u00f8': 'o', '\u00d8': 'O', '\u0111': 'd', '\u0110': 'D', '\u0142': 'l', '\u0141': 'L',
+  '\u00fe': 'th', '\u00de': 'TH', '\u00f0': 'd', '\u00d0': 'D', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2013': '-', '\u2014': '-', '\u2026': '...', '\u00a0': ' ',
+};
+
+// Accents removed (e -> e), letters kept.
+function stripAccents(text: string): string {
+  return typeof text.normalize === 'function' ? text.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : text;
+}
+
+// Plain ASCII: accents folded, a few special letters and typographic marks mapped, anything else outside ASCII dropped.
+function toAscii(text: string): string {
+  let out = '';
+  for (const c of Array.from(stripAccents(text))) {
+    if (Object.prototype.hasOwnProperty.call(ASCII_FOLD, c)) out += ASCII_FOLD[c];
+    else if (c.codePointAt(0)! < 0x80) out += c;
+  }
+  return out;
+}
+
+// Split text into words for camel/pascal/snake/kebab/constant: on anything that is not a letter or digit, and between a
+// lowercase letter or digit and a capital (`fooBar` -> foo, Bar).
+function words(text: string): string[] {
+  return stripAccents(text)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter((w) => w !== '');
+}
+
+const capitalize = (w: string): string => (w === '' ? w : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+
+// Code 39 barcodes carry A-Z, 0-9, space and - . $ / + % only. Upper-case, trim, fold accents, turn each run of spaces
+// into one `-`, drop everything else Code 39 cannot carry, and tidy repeated or edge dashes.
+function toCode39(text: string): string {
+  return toAscii(text)
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Z0-9\-.$/+%]/g, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export const CASE_MODES = [
+  'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
+];
+
+// Convert text to CASE (see the syntax guide for what each does). Returns null for an unknown CASE.
+export function applyCase(text: string, mode: string): string | null {
+  switch (mode.trim().toLowerCase()) {
+    case 'upper':
+      return text.toUpperCase();
+    case 'lower':
+      return text.toLowerCase();
+    case 'title':
+      return text.toLowerCase().replace(/(^|[\s\-/([_])([^\s\-/([_])/g, (_m, lead: string, ch: string) => lead + ch.toUpperCase());
+    case 'sentence':
+      return text.toLowerCase().replace(/(^\s*|[.!?]\s+|\n\s*)(\S)/g, (_m, lead: string, ch: string) => lead + ch.toUpperCase());
+    case 'swap':
+      return Array.from(text).map((c) => (isUpperChar(c) ? c.toLowerCase() : isLowerChar(c) ? c.toUpperCase() : c)).join('');
+    case 'camel': {
+      const w = words(text);
+      return w.length === 0 ? '' : w[0].toLowerCase() + w.slice(1).map(capitalize).join('');
+    }
+    case 'pascal':
+      return words(text).map(capitalize).join('');
+    case 'snake':
+      return words(text).join('_').toLowerCase();
+    case 'kebab':
+      return words(text).join('-').toLowerCase();
+    case 'constant':
+      return words(text).join('_').toUpperCase();
+    case 'code-39':
+    case 'code39':
+      return toCode39(text);
+    case 'ascii':
+      return toAscii(text);
+    default:
+      return null;
+  }
+}
+
+export const STRIP_TYPES = [
+  'upper', 'lower', 'number', 'symbol', 'letter', 'space', 'extra-space', 'newline', 'accent', 'non-ascii', 'html',
+];
+
+const dropWhere = (text: string, drop: (c: string) => boolean): string => Array.from(text).filter((c) => !drop(c)).join('');
+
+// Remove from text everything of TYPE. Returns null for an unknown TYPE.
+export function applyStrip(text: string, type: string): string | null {
+  switch (type.trim().toLowerCase()) {
+    case 'upper':
+      return dropWhere(text, isUpperChar);
+    case 'lower':
+      return dropWhere(text, isLowerChar);
+    case 'number':
+      return dropWhere(text, isDigitChar);
+    case 'symbol':
+      return dropWhere(text, isSymbolChar);
+    case 'letter':
+      return dropWhere(text, isLetterChar);
+    case 'space':
+      return dropWhere(text, isSpaceChar);
+    case 'extra-space':
+      return text.replace(/\s+/g, ' ').trim();
+    case 'newline':
+      return text.replace(/[\r\n]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+    case 'accent':
+      return stripAccents(text);
+    case 'non-ascii':
+      return dropWhere(text, (c) => (c.codePointAt(0) as number) > 0x7e && c !== '\u00a0').replace(/\u00a0/g, ' ');
+    case 'html':
+      return text
+        .replace(/<[^>]*>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&');
+    default:
+      return null;
+  }
+}

@@ -25,6 +25,26 @@ export function findMatchingClose(text: string, openIndex: number): number {
   return -1;
 }
 
+// Whether every `{{` in the text has its `}}` and no `}}` appears without an opener. A global variable (or template)
+// that fails this closes or opens the tag around it when spliced in and eats the text next to it.
+export function bracesBalanced(text: string): boolean {
+  let depth = 0;
+  let i = 0;
+  while (i < text.length - 1) {
+    if (text[i] === '{' && text[i + 1] === '{') {
+      depth += 1;
+      i += 2;
+    } else if (text[i] === '}' && text[i + 1] === '}') {
+      if (depth === 0) return false;
+      depth -= 1;
+      i += 2;
+    } else {
+      i += 1;
+    }
+  }
+  return depth === 0;
+}
+
 // Shared brace-depth scanner underlying topLevelEqualsIndex, topLevelLessThanIndex,
 // hasBooleanOperator, and splitTopLevelCommas below -- previously each of the four hand-rolled its
 // own copy of this exact loop. Walks `text` from the start, treating `{{`/`}}` as nesting depth

@@ -93,11 +93,12 @@ export function parseInline(text: string): Node[] {
 // null when empty, which callers read as "no value".
 function numeric(expr: string): Node[] | null {
   const trimmed = expr.trim();
-  return trimmed === '' ? null : parseInline(trimmed);
+  return trimmed === '' ? null : parseFull(trimmed).root;
 }
 
 function operand(text: string): Operand {
-  const nodes = parseInline(text);
+  // Full parse: block tools (`{{ #length }}..{{/length}}`, `#replace`, `#index`, ...) work inside conditions.
+  const nodes = parseFull(text).root;
   const constant = nodes.every((n) => n.k === 'text') ? nodes.map((n) => (n as { s: string }).s).join('') : null;
   return { nodes, constant };
 }
@@ -107,6 +108,36 @@ function operand(text: string): Operand {
 // are skipped as atoms -- while parentheses group exactly as the legacy grammar did.
 const BAD: Cond = { c: 'bad' };
 
+// Index just past the atom that starts at `i` (where text[i..i+1] is `{{` and `end` closes that token):
+// a plain token ends at `end`; a block opener extends to its matching closer so the body is skipped too.
+function atomEnd(text: string, i: number, end: number): number {
+  const head = text.slice(i + 2, end - 2).replace(/^\s+/, '');
+  const opener = head[0] === '#' || head.startsWith('while=') ? OPENERS.find((o) => o.re.test(head)) : undefined;
+  if (!opener || head.trim() === '#else') return end;
+  let depth = 1;
+  let j = end;
+  while (j < text.length) {
+    const open = text.indexOf('{{', j);
+    if (open === -1) break;
+    const close = findMatchingClose(text, open);
+    if (close === -1) {
+      j = open + 1;
+      continue;
+    }
+    const inner = text.slice(open + 2, close - 2);
+    const h = inner.replace(/^\s+/, '');
+    const t = inner.trim();
+    if (t[0] === '/' && CLOSERS.some((c) => c.fam === opener.fam && c.re.test(t))) {
+      depth -= 1;
+      if (depth === 0) return close;
+    } else if ((h[0] === '#' || h.startsWith('while=')) && opener.re.test(h)) {
+      depth += 1;
+    }
+    j = close;
+  }
+  return end;
+}
+
 // Visit each static character (not inside a `{{ }}` token, not a paren) with the current paren depth.
 function scanStatic(text: string, visit: (i: number, depth: number) => boolean): number {
   let depth = 0;
@@ -115,7 +146,7 @@ function scanStatic(text: string, visit: (i: number, depth: number) => boolean):
     if (text[i] === '{' && text[i + 1] === '{') {
       const end = findMatchingClose(text, i);
       if (end !== -1) {
-        i = end;
+        i = atomEnd(text, i, end);
         continue;
       }
     }
@@ -157,7 +188,7 @@ function isFullyParenthesized(expr: string): boolean {
     if (expr[i] === '{' && expr[i + 1] === '{') {
       const end = findMatchingClose(expr, i);
       if (end !== -1) {
-        i = end;
+        i = atomEnd(expr, i, end);
         continue;
       }
     }
@@ -219,7 +250,7 @@ export function makeToken(inner: string): Node {
   if (trimmed[0] === '#' || trimmed[0] === '/') return textNode('{{' + inner + '}}');
   if (trimmed === 'break') return { k: 'ctl', v: 2 };
   if (trimmed === 'skip') return { k: 'ctl', v: 1 };
-  if (trimmed[0] === '=') return { k: 'math', expr: parseInline(trimmed.slice(1)) };
+  if (trimmed[0] === '=') return { k: 'math', expr: parseFull(trimmed.slice(1)).root };
   if (LENGTH_PREFIX_REGEX.test(trimmed)) {
     return textNode(deprecatedSyntaxMarker('the length=STRING token is retired -- use {{ #length }}STRING{{ /length }} instead'));
   }
@@ -243,6 +274,8 @@ type Family =
   | 'chop'
   | 'repeat'
   | 'replace'
+  | 'case'
+  | 'strip'
   | 'while'
   | 'index'
   | 'insert'
@@ -262,6 +295,8 @@ const OPENERS: { re: RegExp; fam: Family }[] = [
   { re: /^#(?:chop|trim)=/, fam: 'chop' },
   { re: /^#repeat=/, fam: 'repeat' },
   { re: /^#replace=/, fam: 'replace' },
+  { re: /^#case=/, fam: 'case' },
+  { re: /^#strip=/, fam: 'strip' },
   { re: /^#?while=/, fam: 'while' },
   { re: /^#index=/, fam: 'index' },
   { re: /^#insert=/, fam: 'insert' },
@@ -281,6 +316,8 @@ const CLOSERS: { re: RegExp; fam: Family }[] = [
   { re: /^\/(?:chop|trim)$/, fam: 'chop' },
   { re: /^\/repeat$/, fam: 'repeat' },
   { re: /^\/replace$/, fam: 'replace' },
+  { re: /^\/case$/, fam: 'case' },
+  { re: /^\/strip$/, fam: 'strip' },
   { re: /^\/while$/, fam: 'while' },
   { re: /^\/index$/, fam: 'index' },
   { re: /^\/insert$/, fam: 'insert' },
@@ -304,6 +341,16 @@ interface Frame {
   kids: Node[];
   elseInner: string | null;
   elseKids: Node[] | null;
+  // `{{ #ifelse=COND }}` branches of an `if` frame (see IfNode.elseIfs); `openInner` is the tag text, for echoing an
+  // unclosed block.
+  links?: { inner: string; params: string; kids: Node[] }[];
+}
+
+// Where the next piece of content of a frame goes: its else branch, else its latest `#ifelse` branch, else its body.
+function frameTarget(frame: Frame): Node[] {
+  if (frame.elseKids) return frame.elseKids;
+  if (frame.links && frame.links.length > 0) return frame.links[frame.links.length - 1].kids;
+  return frame.kids;
 }
 
 function segmentsKV(raw: string, from = 0): { key: string; value: string }[] {
@@ -388,6 +435,9 @@ function buildBlock(frame: Frame): Node {
   switch (fam) {
     case 'if': {
       const node: IfNode = { k: 'if', cond: parseCond(params), condText: params, then: kids, otherwise: frame.elseKids };
+      if (frame.links && frame.links.length > 0) {
+        node.elseIfs = frame.links.map((l) => ({ cond: parseCond(l.params), condText: l.params, then: l.kids }));
+      }
       return node;
     }
     case 'chop':
@@ -417,6 +467,10 @@ function buildBlock(frame: Frame): Node {
         body: kids,
       };
     }
+    case 'case':
+      return { k: 'case', mode: parseInline(params.trim()), body: kids };
+    case 'strip':
+      return { k: 'strip', type: parseInline(params.trim()), body: kids };
     case 'index':
       return { k: 'index', position: parseInline(params.trim()), body: kids };
     case 'insert': {
@@ -467,11 +521,11 @@ export function parseFull(text: string): Compiled {
   const stack: Frame[] = [];
   const target = (): Node[] => {
     const top = stack[stack.length - 1];
-    return top ? (top.elseKids ?? top.kids) : root;
+    return top ? frameTarget(top) : root;
   };
   const targetOf = (idx: number): Node[] => {
     const f = stack[idx - 1];
-    return f ? (f.elseKids ?? f.kids) : root;
+    return f ? frameTarget(f) : root;
   };
   // An opener that never found its closer: echo it as text and splice its content into the parent.
   const unwind = (idx: number): void => {
@@ -479,6 +533,10 @@ export function parseFull(text: string): Compiled {
     const into = targetOf(idx);
     pushNode(into, textNode('{{' + frame.openInner + '}}'));
     for (const n of frame.kids) pushNode(into, n);
+    for (const link of frame.links || []) {
+      pushNode(into, textNode('{{' + link.inner + '}}'));
+      for (const n of link.kids) pushNode(into, n);
+    }
     if (frame.elseKids) {
       pushNode(into, textNode('{{' + frame.elseInner + '}}'));
       for (const n of frame.elseKids) pushNode(into, n);
@@ -500,6 +558,18 @@ export function parseFull(text: string): Compiled {
         if (top && top.fam === 'if' && top.elseKids === null) {
           top.elseKids = [];
           top.elseInner = inner;
+        } else {
+          pushNode(target(), textNode('{{' + inner + '}}'));
+        }
+        continue;
+      }
+      // `{{ #ifelse=COND }}` inside an `#if`: "else if", repeatable any number of times before the optional `{{ #else }}`.
+      // Each one adds a branch to the open `if`; the one `{{ /if }}` closes the whole chain.
+      const ifelse = /^#ifelse=/.exec(head);
+      if (ifelse) {
+        const top = stack[stack.length - 1];
+        if (top && top.fam === 'if' && top.elseKids === null) {
+          (top.links = top.links || []).push({ inner, params: head.slice(ifelse[0].length), kids: [] });
         } else {
           pushNode(target(), textNode('{{' + inner + '}}'));
         }
@@ -545,13 +615,18 @@ export function parseFull(text: string): Compiled {
 // Tree utilities.
 function childSeqs(node: Node): Node[][] {
   switch (node.k) {
-    case 'if':
-      return node.otherwise ? [node.then, node.otherwise] : [node.then];
+    case 'if': {
+      const seqs = [node.then, ...(node.elseIfs || []).map((e) => e.then)];
+      if (node.otherwise) seqs.push(node.otherwise);
+      return seqs;
+    }
     case 'assign':
       return [node.value];
     case 'chop':
     case 'repeat':
     case 'replace':
+    case 'case':
+    case 'strip':
     case 'index':
     case 'insert':
     case 'while':
@@ -580,6 +655,7 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
     switch (node.k) {
       case 'if':
         node.then = flattenForeachInsideWhile(node.then, inWhile);
+        for (const e of node.elseIfs || []) e.then = flattenForeachInsideWhile(e.then, inWhile);
         if (node.otherwise) node.otherwise = flattenForeachInsideWhile(node.otherwise, inWhile);
         break;
       case 'assign':
@@ -588,6 +664,8 @@ function flattenForeachInsideWhile(seq: Node[], inWhile: boolean): Node[] {
       case 'chop':
       case 'repeat':
       case 'replace':
+      case 'case':
+      case 'strip':
       case 'index':
       case 'insert':
       case 'while':
@@ -625,10 +703,22 @@ const CACHE_LIMIT = 24;
 const cache = new Map<string, Compiled>();
 
 export function compileTemplate(body: string, globalBodiesByTitle: Record<string, string>): Compiled {
+  // The globals this template uses, directly or through other globals (a global may use globals).
   const referenced: [string, string][] = [];
   if (body.indexOf('$global:') !== -1) {
-    for (const name of Object.keys(globalBodiesByTitle)) {
-      if (body.indexOf(GLOBAL_PREFIX + name) !== -1) referenced.push([name, globalBodiesByTitle[name]]);
+    const names = Object.keys(globalBodiesByTitle);
+    const seen = new Set<string>();
+    const queue: string[] = [body];
+    while (queue.length > 0) {
+      const text = queue.pop() as string;
+      if (text.indexOf('$global:') === -1) continue;
+      for (const name of names) {
+        if (!seen.has(name) && text.indexOf(GLOBAL_PREFIX + name) !== -1) {
+          seen.add(name);
+          referenced.push([name, globalBodiesByTitle[name]]);
+          queue.push(globalBodiesByTitle[name]);
+        }
+      }
     }
   }
   const key = referenced.length === 0 ? body : body + '\u0000' + JSON.stringify(referenced);

@@ -101,6 +101,9 @@ export const FOREACH_BLOCK =
 // to the number 0, i.e. FALSE) so the author can replace it with their own boolean expression.
 export const IF_BLOCK = '{{ #if={{ =0 }} }}\n{{ /if }}';
 
+// Snippet inserted by the "Else if" menu option: one more branch inside an open `{{ #if }}` block.
+export const IFELSE_BLOCK = '{{ #ifelse={{ =0 }} }}\n';
+
 // Snippet inserted by the "Chop block" menu option. Keeps the characters iterated over BEFORE the
 // condition first becomes true; `direction` picks which end the walk starts from and `j` is the
 // starting value of the step counter exposed as {{ j }} inside the condition.
@@ -127,6 +130,10 @@ export const REPEAT_BLOCK = '{{ #repeat=2, delineator= }}\n{{/repeat}}';
 // Snippet inserted by the "Replace block" menu option (session 13): substitutes every occurrence of
 // SEARCH with REPLACEMENT in the rendered inner content.
 export const REPLACE_BLOCK = '{{ #replace=SEARCH, replacement=REPLACEMENT }}\n{{/replace}}';
+
+// Snippets for the "Case" and "Strip" menu options: change the case of, or remove a kind of character from, the inner content.
+export const CASE_BLOCK = '{{ #case=upper }}\n{{/case}}';
+export const STRIP_BLOCK = '{{ #strip=symbol }}\n{{/strip}}';
 
 // Snippet inserted by the "While loop" menu option: a loop that re-tests a boolean condition every
 // step (up to a hard MAX_WHILE_ITERATIONS safety cap) and does not step through the product

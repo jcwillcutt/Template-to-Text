@@ -68,6 +68,15 @@ export interface ProductData {
 // longer inferred from the body at all -- see mapStoredTemplate/TemplateData.fileBreak below.
 export type FileBreak = 'selection' | 'object' | 'product' | 'note' | 'variant';
 
+// A named folder in the template list. Stored in its own shop metafield (see FOLDERS_KEY).
+export interface TemplateFolder {
+  id: string;
+  name: string;
+  // A pinned folder sorts among the pinned templates (by when it was pinned, newest first) instead of below them.
+  pinned?: boolean;
+  pinnedAt?: number | null;
+}
+
 export interface TemplateData {
   id: string;
   title: string;
@@ -88,6 +97,10 @@ export interface TemplateData {
   // planOutputFiles, which returns a zero-file plan with a clear, actionable error for a null
   // fileBreak rather than guessing one).
   fileBreak: FileBreak | null;
+  // The template folders this template is in (TemplateFolder ids); absent or empty = the main list only.
+  folderIds?: string[];
+  // Whether it is also listed on the main page while in folders. Absent means "only when it is in no folder".
+  onMain?: boolean;
   // Session 9. A boolean condition (same grammar as an `{{ #if=... }}` condition) evaluated between
   // each pair of ADJACENT output units -- variant/product/note/object rows for the four per-unit
   // fileBreak modes, or the first selection-scope foreach block's iterated items for 'selection'

@@ -20,6 +20,7 @@ What I could and couldn't verify: I ran the template engine headlessly in Node (
 > | D1 compare-digest concurrent saves | **Dropped** (owner: edge case). |
 > | U1-U3 UI fixes | Open; designs in `known-issues.md`. They need a Shopify dev store to verify. |
 > | Single-file constraint | **Handled**: modules in `src/`, `npm run build` -> `dist/template-to-text.tsx` (committed, kept fresh by a test). |
+> | Later work | Tracked in `todo.md` (open bugs, parked features, improvement notes). Changes since: see the status lines at the end of `known-issues.md`. |
 > | Liquid | Evaluated in `engine-rewrite.md`: not now; a Liquid front-end onto the same AST is the low-risk route. |
 
 

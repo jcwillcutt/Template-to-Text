@@ -1,6 +1,7 @@
 // Reserved words, identifier grammar, whitespace/comment/global pre-passes. Verbatim from the legacy engine.
 
-import { deprecatedSyntaxMarker, globalUndefinedMarker } from './markers';
+import { deprecatedSyntaxMarker, globalBracesMarker, globalLimitMarker, globalUndefinedMarker } from './markers';
+import { bracesBalanced } from './scan';
 
 // ----------------------------------------------------------------------------------------------
 // TEMPLATE ENGINE -- token scanning primitives (brace-depth-aware parsing)
@@ -191,27 +192,42 @@ export const GLOBAL_READ_REGEX = /\{\{\s*\$global:([^\s{}.=<>!&|,()]+)\s*\}\}/g;
 // visible marker when NAME isn't a defined global. Runs ONCE, right after the outer body's own
 // stripComments (so a global reference sitting inside a `{{ #comment }}` block is already gone by
 // the time this runs, and a global's own spliced-in text is never itself raw, un-stripped comment
-// markup) and BEFORE every other pass (`applyWhitespaceTokens` has already run; `flattenForeachInsideWhile`,
-// foreach expansion, and `renderTokens` all run AFTER) -- so a spliced-in global's body is evaluated
-// completely normally, in the same left-to-right document-order pass as everything else in the file.
-// This is what makes a global reference see the OUTER file's own local variables (e.g. `x`) at their
-// CURRENT value at that exact point in the file's own document order, per the clarifying example in
-// roadmap.md item 22 -- pre-evaluating a global once, up front, could not do that.
+// markup) and BEFORE every other pass -- so a spliced-in global's body is evaluated completely
+// normally, in the same left-to-right document-order pass as everything else in the file. That is
+// what lets a global see the OUTER file's own local variables at their CURRENT value, and lets a
+// global be used anywhere a token can be: inside conditions, block-tool bodies and tag options.
 //
-// `String.prototype.replace` with a global regex scans the ORIGINAL string in one pass; it does not
-// re-scan text just inserted by an earlier replacement. That is what enforces roadmap.md item 22's
-// "no global-to-global references" scope limit for free: if a global's own body itself contains
-// `{{ $global:other }}`, that text is spliced in here VERBATIM (never expanded), and is left for
-// resolveOnProduct's own fallback (see its "not expanded" check) to render as a visible marker
-// instead of silently resolving to '' once the normal token pipeline reaches it. It also means a
-// global that (accidentally or not) references itself can never recurse -- there is no cycle to
-// guard against.
+// Globals may use other globals. Expansion repeats until no reference is left, and is guarded so a
+// global that refers to itself (directly or through others), or that grows without bound, cannot hang
+// the page: it stops after GLOBAL_MAX_EXPANSIONS expansions, GLOBAL_MAX_CHARS characters of text or
+// GLOBAL_MAX_MS milliseconds, and every reference still unexpanded becomes a visible marker. A global
+// whose own text has unbalanced double curly braces is replaced by a marker too, because spliced in it
+// would close or open the tag around it and eat the text next to it.
+export const GLOBAL_MAX_EXPANSIONS = 2000;
+export const GLOBAL_MAX_CHARS = 2000000;
+export const GLOBAL_MAX_MS = 2000;
+
 export function spliceGlobalVariables(body: string, globalBodiesByTitle: Record<string, string>): string {
-  return body.replace(GLOBAL_READ_REGEX, (_match: string, name: string) =>
-    Object.prototype.hasOwnProperty.call(globalBodiesByTitle, name)
-      ? globalBodiesByTitle[name]
-      : globalUndefinedMarker(name),
-  );
+  const started = Date.now();
+  let expansions = 0;
+  let stopped = false;
+  const balanced: Record<string, boolean> = {};
+  let text = body;
+  for (;;) {
+    let changed = false;
+    text = text.replace(GLOBAL_READ_REGEX, (_match: string, name: string) => {
+      if (!Object.prototype.hasOwnProperty.call(globalBodiesByTitle, name)) return globalUndefinedMarker(name);
+      if (!stopped && (expansions >= GLOBAL_MAX_EXPANSIONS || Date.now() - started > GLOBAL_MAX_MS)) stopped = true;
+      if (stopped) return globalLimitMarker(name);
+      if (balanced[name] === undefined) balanced[name] = bracesBalanced(globalBodiesByTitle[name]);
+      if (!balanced[name]) return globalBracesMarker(name);
+      expansions += 1;
+      changed = true;
+      return globalBodiesByTitle[name];
+    });
+    if (!changed) return text;
+    if (text.length > GLOBAL_MAX_CHARS) stopped = true;
+  }
 }
 
 // Whitespace tokens: `{{ /return }}` resolves to a real newline and `{{ /space }}` resolves to a

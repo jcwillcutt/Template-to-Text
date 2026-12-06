@@ -183,6 +183,19 @@ export function buildZipBase64(entries: ZipEntry[]): string {
   return base64FromBytes(full);
 }
 
+// The download link for a single (non-zip) file. Base64 with a generic binary type, exactly like the zip link that is
+// known to download: a percent-encoded text data link was silently ignored by the browser. The file name (with its
+// extension) comes from the link's `download` attribute.
+export function singleFileDataUrl(content: string): string {
+  return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
+}
+
+// `report.csv` -> `report.zip`: the name of the zip a single file is wrapped in.
+export function zipNameForFile(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  return `${dot > 0 ? fileName.slice(0, dot) : fileName}.zip`;
+}
+
 export function formatTimestamp(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
   return (
