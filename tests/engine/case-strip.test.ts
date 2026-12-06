@@ -100,3 +100,43 @@ describe('global variables with the new functions', () => {
     expect(r('{{ #case={{ $global:M }} }}Ab{{/case}}', { M: 'upper' })).toBe('AB');
   });
 });
+
+describe('{{ #case=... }} output escaping', () => {
+  const c = (mode: string, text: string) => applyCase(text, mode);
+  it('csv quotes only when needed, doubling inner quotes; csv-quoted always quotes', () => {
+    expect(c('csv', 'MUG-1')).toBe('MUG-1');
+    expect(c('csv', 'Mug, Blue (12 oz)')).toBe('"Mug, Blue (12 oz)"');
+    expect(c('csv', '12" Ruler')).toBe('"12"" Ruler"');
+    expect(c('csv', 'line one\nline two')).toBe('"line one\nline two"');
+    expect(c('csv', ' padded')).toBe('" padded"');
+    expect(c('csv', '')).toBe('');
+    expect(c('csv-quoted', 'MUG-1')).toBe('"MUG-1"');
+    expect(c('csv-quoted', '')).toBe('""');
+  });
+  it('tsv turns tabs and line breaks into spaces', () => {
+    expect(c('tsv', 'a\tb\r\nc\nd')).toBe('a b c d');
+  });
+  it('json escapes quotes, backslashes, line breaks, tabs and control characters', () => {
+    expect(c('json', '12" Ruler')).toBe('12\\" Ruler');
+    expect(c('json', 'C:\\path\nnext\tcol\u0007')).toBe('C:\\\\path\\nnext\\tcol\\u0007');
+    expect(JSON.parse('"' + c('json', 'a "b" \\ c\nd\u0001') + '"')).toBe('a "b" \\ c\nd\n');
+  });
+  it('html and xml escape markup characters', () => {
+    expect(c('html', `Strings <Light> & "Co" 'x'`)).toBe('Strings &lt;Light&gt; &amp; &quot;Co&quot; &#39;x&#39;');
+    expect(c('xml', `a'b & <c>`)).toBe('a&apos;b &amp; &lt;c&gt;');
+  });
+  it('url percent-encodes', () => {
+    expect(c('url', 'Blue Mug & Co/12?')).toBe('Blue%20Mug%20%26%20Co%2F12%3F');
+  });
+  it('works in templates: a CSV row with escaped fields, a {{ /return }} inside a CSV field, JSON output', () => {
+    const p = [makeProduct(1, { title: 'Mug, "Blue"', handle: 'blue-mug' })];
+    expect(render('{{ #case=csv }}{{ product.title }}{{/case}},{{ #case=csv }}{{ product.handle }}{{/case}}', { products: p })).toBe('"Mug, ""Blue""",blue-mug');
+    expect(render('{{ #case=csv }}a{{ /return }}b{{/case}}', { products: p })).toBe('"a\nb"');
+    expect(render('{"t": "{{ #case=json }}{{ product.title }}{{ /return }}x{{/case}}"}', { products: p })).toBe('{"t": "Mug, \\"Blue\\"\\nx"}');
+    expect(JSON.parse(render('{"t": "{{ #case=json }}{{ product.title }}{{/case}}"}', { products: p })).t).toBe('Mug, "Blue"');
+  });
+  it('break and skip still work inside an escaped block in a loop', () => {
+    const ps = [makeProduct(1), makeProduct(2), makeProduct(3)];
+    expect(render('{{ #selection.foreach product, i=0 }}{{ #case=json }}{{ #if={{ i }} == 1 }}{{ skip }}{{/if}}{{ product.handle }};{{/case}}{{/selection.foreach}}', { products: ps })).toBe('product-1;product-3;');
+  });
+});

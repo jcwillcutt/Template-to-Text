@@ -154,8 +154,53 @@ function toCode39(text: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+// Output escaping: make a value safe to place inside a CSV/TSV/JSON/HTML/XML file or a URL, so characters that mean
+// something in that format are read as plain text. A `{{ /return }}` or `{{ /tab }}` inside the content is still a
+// placeholder at this point (NEWLINE_SENTINEL / TAB_SENTINEL), so it is treated as the line break or tab it becomes.
+const NEWLINE_MARK = String.fromCharCode(1);
+const TAB_MARK = String.fromCharCode(5);
+
+// CSV (RFC 4180): wrapped in double quotes, with inner quotes doubled, when it contains a comma, quote, line break or
+// leading/trailing space; `always` wraps every value.
+function escapeCsv(text: string, always: boolean): string {
+  const needsQuotes = always || /[",\r\n\u0001]/.test(text) || /^\s|\s$/.test(text);
+  return needsQuotes ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+// TSV has no quoting: tabs and line breaks inside a value become a space.
+function escapeTsv(text: string): string {
+  return text.replace(/[\t\u0005]/g, ' ').replace(/\r\n|[\r\n\u0001]/g, ' ');
+}
+
+// JSON string content (without the surrounding quotes, which the template writes itself).
+function escapeJson(text: string): string {
+  let out = '';
+  for (const c of text) {
+    const code = c.charCodeAt(0);
+    if (c === '"') out += '\\"';
+    else if (c === '\\') out += '\\\\';
+    else if (c === '\n' || c === NEWLINE_MARK) out += '\\n';
+    else if (c === '\r') out += '\\r';
+    else if (c === '\t' || c === TAB_MARK) out += '\\t';
+    // The space placeholder and the loop break/skip markers (2, 3, 4) are left for the engine to resolve.
+    else if (code < 0x20 && code !== 2 && code !== 3 && code !== 4) out += '\\u' + ('000' + code.toString(16)).slice(-4);
+    else out += c;
+  }
+  return out;
+}
+
+function escapeMarkup(text: string, apostrophe: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, apostrophe);
+}
+
 export const CASE_MODES = [
   'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
+  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url',
 ];
 
 // Convert text to CASE (see the syntax guide for what each does). Returns null for an unknown CASE.
@@ -188,6 +233,20 @@ export function applyCase(text: string, mode: string): string | null {
       return toCode39(text);
     case 'ascii':
       return toAscii(text);
+    case 'csv':
+      return escapeCsv(text, false);
+    case 'csv-quoted':
+      return escapeCsv(text, true);
+    case 'tsv':
+      return escapeTsv(text);
+    case 'json':
+      return escapeJson(text);
+    case 'html':
+      return escapeMarkup(text, '&#39;');
+    case 'xml':
+      return escapeMarkup(text, '&apos;');
+    case 'url':
+      return encodeURIComponent(text.split(NEWLINE_MARK).join('\n').split(TAB_MARK).join('\t'));
     default:
       return null;
   }

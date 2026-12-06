@@ -343,6 +343,17 @@ Case -- change the capitalization of the inner content:
                 Code 39 barcode cannot carry is removed (it carries A-Z 0-9 - . $ / + % only)
      ascii      plain ASCII: accents folded, curly quotes and long dashes made plain, anything
                 else outside ASCII dropped
+   Escaping -- makes a value safe to put inside a file of that format, so a comma, quote, line
+   break or < in product data is read as text instead of breaking the file:
+     csv        CSV field: wrapped in double quotes (with inner " doubled) only when it contains a
+                comma, quote, line break or leading/trailing space; otherwise unchanged
+     csv-quoted CSV field, always wrapped in double quotes
+     tsv        tabs and line breaks inside the value become a space (TSV has no quoting)
+     json       for inside a JSON string: " \\ line breaks and tabs escaped (write the surrounding
+                quotes yourself)
+     html       & < > " ' become &amp; &lt; &gt; &quot; &#39;
+     xml        & < > " ' become &amp; &lt; &gt; &quot; &apos;
+     url        for inside a link: every character a URL treats specially is percent-encoded
   !case: an unknown name shows a visible error marker listing the choices
   Ex:
   {{ #case=upper }}{{ product.title }}{{/case}}
@@ -351,6 +362,12 @@ Case -- change the capitalization of the inner content:
   -->  BLUE-MUG-COS
   {{ #case=kebab }}Blue Mug Name{{/case}}
   -->  blue-mug-name
+  {{ #case=csv }}Mug, Blue (12 oz){{/case}},{{ #case=csv }}MUG-1{{/case}}
+  -->  "Mug, Blue (12 oz)",MUG-1
+  {"title": "{{ #case=json }}12" Ruler{{/case}}"}
+  -->  {"title": "12\\" Ruler"}
+  https://example.com/search?q={{ #case=url }}Blue Mug & Co{{/case}}
+  -->  https://example.com/search?q=Blue%20Mug%20%26%20Co
 
 Strip -- remove one kind of character from the inner content:
   -strip (name, required): what to remove, one of
@@ -575,6 +592,7 @@ QUICK REFERENCE
 {{ #repeat=N, delineator=X }} ... {{/repeat}}
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
 {{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
+{{ #case=csv/csv-quoted/tsv/json/html/xml/url }} ... {{/case}}   (escape a value for that file format)
 {{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}

@@ -1314,8 +1314,40 @@ function toCode39(text: string): string {
     .replace(/-{2,}/g, '-')
     .replace(/^-+|-+$/g, '');
 }
+const NEWLINE_MARK = String.fromCharCode(1);
+const TAB_MARK = String.fromCharCode(5);
+function escapeCsv(text: string, always: boolean): string {
+  const needsQuotes = always || /[",\r\n\u0001]/.test(text) || /^\s|\s$/.test(text);
+  return needsQuotes ? `"${text.replace(/"/g, '""')}"` : text;
+}
+function escapeTsv(text: string): string {
+  return text.replace(/[\t\u0005]/g, ' ').replace(/\r\n|[\r\n\u0001]/g, ' ');
+}
+function escapeJson(text: string): string {
+  let out = '';
+  for (const c of text) {
+    const code = c.charCodeAt(0);
+    if (c === '"') out += '\\"';
+    else if (c === '\\') out += '\\\\';
+    else if (c === '\n' || c === NEWLINE_MARK) out += '\\n';
+    else if (c === '\r') out += '\\r';
+    else if (c === '\t' || c === TAB_MARK) out += '\\t';
+    else if (code < 0x20 && code !== 2 && code !== 3 && code !== 4) out += '\\u' + ('000' + code.toString(16)).slice(-4);
+    else out += c;
+  }
+  return out;
+}
+function escapeMarkup(text: string, apostrophe: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, apostrophe);
+}
 const CASE_MODES = [
   'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
+  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url',
 ];
 function applyCase(text: string, mode: string): string | null {
   switch (mode.trim().toLowerCase()) {
@@ -1346,6 +1378,20 @@ function applyCase(text: string, mode: string): string | null {
       return toCode39(text);
     case 'ascii':
       return toAscii(text);
+    case 'csv':
+      return escapeCsv(text, false);
+    case 'csv-quoted':
+      return escapeCsv(text, true);
+    case 'tsv':
+      return escapeTsv(text);
+    case 'json':
+      return escapeJson(text);
+    case 'html':
+      return escapeMarkup(text, '&#39;');
+    case 'xml':
+      return escapeMarkup(text, '&apos;');
+    case 'url':
+      return encodeURIComponent(text.split(NEWLINE_MARK).join('\n').split(TAB_MARK).join('\t'));
     default:
       return null;
   }
@@ -4464,6 +4510,17 @@ Case -- change the capitalization of the inner content:
                 Code 39 barcode cannot carry is removed (it carries A-Z 0-9 - . $ / + % only)
      ascii      plain ASCII: accents folded, curly quotes and long dashes made plain, anything
                 else outside ASCII dropped
+   Escaping -- makes a value safe to put inside a file of that format, so a comma, quote, line
+   break or < in product data is read as text instead of breaking the file:
+     csv        CSV field: wrapped in double quotes (with inner " doubled) only when it contains a
+                comma, quote, line break or leading/trailing space; otherwise unchanged
+     csv-quoted CSV field, always wrapped in double quotes
+     tsv        tabs and line breaks inside the value become a space (TSV has no quoting)
+     json       for inside a JSON string: " \\ line breaks and tabs escaped (write the surrounding
+                quotes yourself)
+     html       & < > " ' become &amp; &lt; &gt; &quot; &#39;
+     xml        & < > " ' become &amp; &lt; &gt; &quot; &apos;
+     url        for inside a link: every character a URL treats specially is percent-encoded
   !case: an unknown name shows a visible error marker listing the choices
   Ex:
   {{ #case=upper }}{{ product.title }}{{/case}}
@@ -4472,6 +4529,12 @@ Case -- change the capitalization of the inner content:
   -->  BLUE-MUG-COS
   {{ #case=kebab }}Blue Mug Name{{/case}}
   -->  blue-mug-name
+  {{ #case=csv }}Mug, Blue (12 oz){{/case}},{{ #case=csv }}MUG-1{{/case}}
+  -->  "Mug, Blue (12 oz)",MUG-1
+  {"title": "{{ #case=json }}12" Ruler{{/case}}"}
+  -->  {"title": "12\\" Ruler"}
+  https://example.com/search?q={{ #case=url }}Blue Mug & Co{{/case}}
+  -->  https://example.com/search?q=Blue%20Mug%20%26%20Co
 
 Strip -- remove one kind of character from the inner content:
   -strip (name, required): what to remove, one of
@@ -4696,6 +4759,7 @@ QUICK REFERENCE
 {{ #repeat=N, delineator=X }} ... {{/repeat}}
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
 {{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
+{{ #case=csv/csv-quoted/tsv/json/html/xml/url }} ... {{/case}}   (escape a value for that file format)
 {{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}
