@@ -318,6 +318,11 @@ function Extension() {
   // Preview (buildOutputFiles further down) read this SAME map, so Preview never drifts from what a
   // download would actually produce -- the same guarantee this shared-planner pattern already
   // protects for every other input (mergeCondition, primaryDomain, ...).
+  // Editor warnings: function tags the engine does not recognize (typos), in the template being edited and in the
+  // global variable being edited.
+  const editorUnknownFunctions = useMemo(() => unrecognizedFunctions(editorBody), [editorBody]);
+  const globalUnknownFunctions = useMemo(() => unrecognizedFunctions(globalVarBodyDraft), [globalVarBodyDraft]);
+
   const globalBodiesByTitle = useMemo(() => {
     const map: Record<string, string> = {};
     for (const g of globalVars) {
@@ -3044,6 +3049,13 @@ function Extension() {
             autocomplete="off"
             onInput={(e: any) => setEditorBody(e.currentTarget.value)}
           />
+          {editorUnknownFunctions.length > 0 ? (
+            <s-banner tone="warning" heading="Unrecognized function">
+              <s-text>
+                {`Not a function this app knows: ${editorUnknownFunctions.join(', ')}. It will be printed as plain text. Check the spelling against the Syntax Guide; a function with options needs "=", for example #if=CONDITION.`}
+              </s-text>
+            </s-banner>
+          ) : null}
           {bracesBalanced(stripComments(editorBody)) ? null : (
             <s-banner tone="warning" heading="Unbalanced double curly braces">
               <s-text>
@@ -4613,6 +4625,13 @@ function Extension() {
             placeholder="What {{ $global:TITLE }} should evaluate to. Place {{ insert }} where you want to insert a variable, then choose it from the Insert menus above."
             onInput={(e: any) => setGlobalVarBodyDraft(e.currentTarget.value)}
           />
+          {globalUnknownFunctions.length > 0 ? (
+            <s-banner tone="warning" heading="Unrecognized function">
+              <s-text>
+                {`Not a function this app knows: ${globalUnknownFunctions.join(', ')}. It will be printed as plain text. Check the spelling against the Syntax Guide; a function with options needs "=", for example #if=CONDITION.`}
+              </s-text>
+            </s-banner>
+          ) : null}
           {bracesBalanced(stripComments(globalVarBodyDraft)) ? null : (
             <s-banner tone="warning" heading="Unbalanced double curly braces">
               <s-text>

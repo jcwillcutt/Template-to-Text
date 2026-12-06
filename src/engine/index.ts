@@ -5,3 +5,4 @@ export { stripComments, templateNeedsSelectionObjects, IDENTIFIER_REGEX } from '
 export { mediaTypeForExtension, buildZipBase64, type ZipEntry } from './zip';
 export { planOutputFiles, buildOutputFiles, yieldToBrowser, type FilePlan, type OutputFiles } from './plan';
 export { planMultiTemplateDownload, type MultiDownloadMode, type MultiTemplateInput } from './multi';
+export { unrecognizedFunctions } from './parse';

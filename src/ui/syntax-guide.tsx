@@ -523,6 +523,10 @@ no closing pair, or a stray closing pair, would close the tag around it when exp
 text next to it. A global like that is replaced by an error marker, and the editors for globals
 and templates show a warning while you type.
 
+The editors also warn about an unrecognized function: a {{ #name }} or {{ /name }} tag that is not
+one of the functions in this guide (usually a typo, or a function written without its =). Such a
+tag is printed as plain text.
+
 Example: a global titled "signature" with value "Thanks for shopping with us!" -- referencing
 {{ $global:signature }} in any template outputs "Thanks for shopping with us!" wherever it's placed.
 

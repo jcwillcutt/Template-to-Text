@@ -200,6 +200,7 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
   (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
   copy, which made its label visible.
+* **Unrecognized function warning:** the template editor and the global-variable editor list any `{{ #name }}` / `{{ /name }}` tag the engine does not know (a typo such as `#cas`, or `#if` without `=`), since such tags are printed as plain text (`unrecognizedFunctions` in `parse.ts`).
 * **Output escaping** is part of `{{ #case=... }}`: `csv` (quotes only when needed), `csv-quoted`, `tsv`, `json`, `html`, `xml`, `url` (syntax guide section 9).
 * **`{{ #ifelse=COND }}`** (else-if) is available inside `#if` blocks, any number of times, closed by the one `{{ /if }}` (syntax guide section 7; `tests/engine/ifelse.test.ts`).
 * **Single files are wrapped in a zip by default:** browsers (Chrome 152, Safari 26.5, and others reported) ignore a plain single-file data link from the admin

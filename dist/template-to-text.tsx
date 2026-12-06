@@ -2619,6 +2619,34 @@ function buildBlock(frame: Frame): Node {
       return buildForeach(fam, frame.head, params, kids);
   }
 }
+function unrecognizedFunctions(text: string): string[] {
+  const found: string[] = [];
+  const visit = (t: string, depth: number): void => {
+    if (depth > 64) return;
+    for (const item of lex(t)) {
+      if ('text' in item) continue;
+      const head = item.inner.replace(/^\s+/, '');
+      const trimmed = item.inner.trim();
+      let known = true;
+      if (trimmed[0] === '#') {
+        known =
+          trimmed === '#else' ||
+          trimmed === '#comment' ||
+          /^#ifelse=/.test(head) ||
+          OPENERS.some((o) => o.re.test(head));
+      } else if (trimmed[0] === '/') {
+        known = /^\/(comment|return|space|tab)$/.test(trimmed) || CLOSERS.some((c) => c.re.test(trimmed));
+      }
+      if (!known) {
+        const name = (trimmed.match(/^[#/][^\s=,{}]*/) as RegExpMatchArray)[0];
+        if (found.indexOf(name) === -1) found.push(name);
+      }
+      visit(item.inner, depth + 1);
+    }
+  };
+  visit(stripComments(applyWhitespaceControl(text)), 0);
+  return found;
+}
 function parseFull(text: string): Compiled {
   const root: Node[] = [];
   const stack: Frame[] = [];
@@ -4690,6 +4718,10 @@ no closing pair, or a stray closing pair, would close the tag around it when exp
 text next to it. A global like that is replaced by an error marker, and the editors for globals
 and templates show a warning while you type.
 
+The editors also warn about an unrecognized function: a {{ #name }} or {{ /name }} tag that is not
+one of the functions in this guide (usually a typo, or a function written without its =). Such a
+tag is printed as plain text.
+
 Example: a global titled "signature" with value "Thanks for shopping with us!" -- referencing
 {{ $global:signature }} in any template outputs "Thanks for shopping with us!" wherever it's placed.
 
@@ -4953,6 +4985,8 @@ function Extension() {
     () => templates.find((t: TemplateData) => t.id === pendingDeleteId) || null,
     [templates, pendingDeleteId],
   );
+  const editorUnknownFunctions = useMemo(() => unrecognizedFunctions(editorBody), [editorBody]);
+  const globalUnknownFunctions = useMemo(() => unrecognizedFunctions(globalVarBodyDraft), [globalVarBodyDraft]);
   const globalBodiesByTitle = useMemo(() => {
     const map: Record<string, string> = {};
     for (const g of globalVars) {
@@ -7133,6 +7167,13 @@ function Extension() {
             autocomplete="off"
             onInput={(e: any) => setEditorBody(e.currentTarget.value)}
           />
+          {editorUnknownFunctions.length > 0 ? (
+            <s-banner tone="warning" heading="Unrecognized function">
+              <s-text>
+                {`Not a function this app knows: ${editorUnknownFunctions.join(', ')}. It will be printed as plain text. Check the spelling against the Syntax Guide; a function with options needs "=", for example #if=CONDITION.`}
+              </s-text>
+            </s-banner>
+          ) : null}
           {bracesBalanced(stripComments(editorBody)) ? null : (
             <s-banner tone="warning" heading="Unbalanced double curly braces">
               <s-text>
@@ -8591,6 +8632,13 @@ function Extension() {
             placeholder="What {{ $global:TITLE }} should evaluate to. Place {{ insert }} where you want to insert a variable, then choose it from the Insert menus above."
             onInput={(e: any) => setGlobalVarBodyDraft(e.currentTarget.value)}
           />
+          {globalUnknownFunctions.length > 0 ? (
+            <s-banner tone="warning" heading="Unrecognized function">
+              <s-text>
+                {`Not a function this app knows: ${globalUnknownFunctions.join(', ')}. It will be printed as plain text. Check the spelling against the Syntax Guide; a function with options needs "=", for example #if=CONDITION.`}
+              </s-text>
+            </s-banner>
+          ) : null}
           {bracesBalanced(stripComments(globalVarBodyDraft)) ? null : (
             <s-banner tone="warning" heading="Unbalanced double curly braces">
               <s-text>

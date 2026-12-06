@@ -343,3 +343,11 @@ describe('JSX attributes are intact', () => {
     expect(src).toContain('label="Body"\n            labelAccessibilityVisibility="exclusive"');
   });
 });
+
+describe('unrecognized function warning', () => {
+  it('both editors show it', () => {
+    expect(src).toContain('unrecognizedFunctions(editorBody)');
+    expect(src).toContain('unrecognizedFunctions(globalVarBodyDraft)');
+    expect(src.match(/heading="Unrecognized function"/g)).toHaveLength(2);
+  });
+});
