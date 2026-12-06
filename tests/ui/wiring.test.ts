@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const src = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'src', 'ui', 'Extension.tsx'), 'utf8');
+// The UI source in its original order: the state hook, the views, then the component that picks the page.
+const UI_FILES = ['app-state.tsx', 'views/shared.tsx', 'views/editor.tsx', 'views/selection.tsx', 'views/main.tsx', 'views/settings.tsx', 'views/globals.tsx', 'Extension.tsx'];
+const src = UI_FILES.map((f) => fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'src', 'ui', f), 'utf8')).join('\n');
 const between = (a: string, b: string): string => {
   const i = src.indexOf(a);
   expect(i, a).toBeGreaterThan(-1);
@@ -363,5 +365,14 @@ describe('preview and download errors', () => {
     expect(src).toContain('setDownloadError(errorText(err));');
     expect(src).toContain("{downloadError ? ` Reason: ${downloadError}` : ' Try a different selection or template.'}");
     expect(src).toContain("{preview.error ? ` Reason: ${preview.error}` : ''}");
+  });
+});
+
+describe('UI module layout', () => {
+  it('Extension.tsx only picks the page; the pages are separate view modules', () => {
+    const ext = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'src', 'ui', 'Extension.tsx'), 'utf8');
+    expect(ext.split('\n').length).toBeLessThan(60);
+    expect(ext).toContain('const s = useAppState();');
+    for (const v of ['makeEditorView', 'makeSelectionView', 'makeSettingsView', 'makeGlobalsView', 'makeMainView']) expect(ext).toContain(v);
   });
 });

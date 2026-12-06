@@ -36,7 +36,13 @@ src/
     multi.ts                 downloads of several templates at once (grouped / alternate, folders)
     templates-catalog.ts     editor menu snippets + field catalogs
     index.ts                 what the UI imports (test / typecheck entry; not shipped)
-  ui/                        Extension.tsx (all views) and its pure helpers:
+  ui/
+    Extension.tsx               the component: calls useAppState and shows the page for the current view
+    app-state.tsx               useAppState(): all state, Shopify reads/writes and event handlers (one hook)
+    views/                      one module per page, each `makeXView(s, shared)` returning its render function:
+      shared.tsx                  Insert menus, product rows and pager, template/folder rows
+      main.tsx editor.tsx selection.tsx settings.tsx globals.tsx
+    pure helpers (unit-tested):
     search-query.ts search.ts   product search grammar and matching, scanner/paste handling
     interaction.ts              insert-into-text, double-click detection
     template-list.ts            template list order: pins, folders, search, folder membership

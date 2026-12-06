@@ -85,7 +85,8 @@ Findings from reading the current code; each was checked against it. Ordered by 
 - **"Only this variant"** button next to each variant, and a selected count across all pages.
 
 ### Code structure
-- `src/ui/Extension.tsx` is 4,700 lines with 88 `useState` hooks and nine silent `catch {}` blocks. Split it into views
+- **Partly done:** the views are split out (`src/ui/views/*`, `Extension.tsx` is now ~30 lines); the state and handlers are one ~3,100-line hook, `useAppState` (`src/ui/app-state.tsx`). Next: split that hook by domain.
+- (was) `src/ui/Extension.tsx` is 4,700 lines with 88 `useState` hooks and nine silent `catch {}` blocks. Split it into views
   (main, editor, selection, settings, globals) and hooks (products, templates/folders, download, saved page state); move
   related state into reducers.
 - UI behaviour is tested only through source-text "wiring" tests; a render harness with a fake `shopify` object would test

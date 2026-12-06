@@ -44,6 +44,13 @@ export const ORDER = [
   'src/ui/format.tsx',
   'src/ui/graphql.ts',
   'src/ui/syntax-guide.tsx',
+  'src/ui/app-state.tsx',
+  'src/ui/views/shared.tsx',
+  'src/ui/views/editor.tsx',
+  'src/ui/views/selection.tsx',
+  'src/ui/views/main.tsx',
+  'src/ui/views/settings.tsx',
+  'src/ui/views/globals.tsx',
   'src/ui/Extension.tsx',
 ];
 
@@ -193,7 +200,7 @@ export function build(order = ORDER, root = ROOT, { comments = false } = {}) {
     bodies.push(`// ==== ${rel} ${'='.repeat(Math.max(3, 90 - rel.length))}\n${out.replace(/^\s+/, '').replace(/\s+$/, '')}\n`);
   }
   if (defaultExports !== 1) throw new Error(`Expected exactly one 'export default', found ${defaultExports}`);
-  const imports = [...externals.entries()].map(([spec, e]) => {
+  const imports = [...externals.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([spec, e]) => {
     const parts = [];
     if (e.def) parts.push(e.def);
     if (e.ns) parts.push(`* as ${e.ns}`);
