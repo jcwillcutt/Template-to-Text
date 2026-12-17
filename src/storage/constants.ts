@@ -65,7 +65,7 @@ const PRODUCTS_QUERY = `query SearchProducts($first: Int, $after: String, $last:
               sku
               price
               compareAtPrice
-              inventoryItem { unitCost { amount } }
+              inventoryItem { tracked unitCost { amount } }
               barcode
               inventoryQuantity
               selectedOptions { name value }
@@ -429,7 +429,7 @@ const PRODUCTS_BY_IDS_QUERY = `query ProductsByIds($ids: [ID!]!) {
             sku
             price
             compareAtPrice
-            inventoryItem { unitCost { amount } }
+            inventoryItem { tracked unitCost { amount } }
             barcode
             inventoryQuantity
             selectedOptions { name value }

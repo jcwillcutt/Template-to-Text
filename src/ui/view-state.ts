@@ -1,6 +1,6 @@
 // What the main page remembers across a reload (clicking through to a product page and back unloads the
 // extension): the search text, the selected products with their variant picks and notes, free-standing notes,
-// the selected templates and which folders are open. Pure, so it is unit-tested; written to `shopify.storage`.
+// the selected templates, which folders are open, and which selection page was open. Pure, so it is unit-tested; written to `shopify.storage`.
 import type { SelectionEntry } from '../domain/types';
 
 export interface ViewState {
@@ -13,6 +13,9 @@ export interface ViewState {
   order: Record<string, number>;
   templateIds: string[];
   expandedFolderIds: string[];
+  // The selection page that was open ('current' or a saved slot id), so coming back from a product page returns to
+  // it; null when the main page (or another page) was showing.
+  openSelection: string | null;
 }
 
 export const VIEW_STATE_KEY = 'view_state';
@@ -66,6 +69,7 @@ export function parseViewState(raw: unknown): ViewState | null {
     order,
     templateIds: strings(data.templateIds),
     expandedFolderIds: strings(data.expandedFolderIds),
+    openSelection: typeof data.openSelection === 'string' && data.openSelection !== '' ? data.openSelection : null,
   };
 }
 
@@ -87,5 +91,6 @@ export function buildViewState(input: Omit<ViewState, 'v'>): ViewState {
     order: input.order,
     templateIds: input.templateIds,
     expandedFolderIds: input.expandedFolderIds,
+    openSelection: input.openSelection,
   };
 }

@@ -293,6 +293,12 @@ export function useAppState() {
       ),
     [selectedProducts, productNotes, selectedVariantIds],
   );
+  // What downloads and the Preview are built from: the selected products that have at least one variant ticked (a
+  // product ticked with no variant in stock, and none ticked by hand, has nothing to print).
+  const printableProductList = useMemo(
+    () => selectedProductList.filter((p: ProductData) => p.variants.length > 0),
+    [selectedProductList],
+  );
   // Session 24: total variant count across the Current Selection's products -- `.variants` on each
   // row is already narrowed to whichever subset is checked (see narrowToSelectedVariants above), so
   // this is just a straight sum, no separate lookup into selectedVariantIds needed. Feeds the
@@ -857,7 +863,7 @@ export function useAppState() {
           const variants: Record<string, string[]> = {};
           const notes: Record<string, string> = {};
           for (const id of kept) {
-            if (saved.variantIds[id] && saved.variantIds[id].length > 0) variants[id] = saved.variantIds[id];
+            if (saved.variantIds[id]) variants[id] = saved.variantIds[id];
             if (saved.notes[id]) notes[id] = saved.notes[id];
           }
           setSelectedVariantIds(variants);
@@ -871,11 +877,25 @@ export function useAppState() {
         setCurrentSelectionOrderIndex(saved.order);
         currentSelectionOrderCounter.current = Math.max(0, ...Object.values(saved.order));
       }
+      // Coming back from a product page to the selection page that was open: reopen it once the page state above is in.
+      if (saved && saved.openSelection && (saved.openSelection === 'current' || (PUBLIC_SLOTS as string[]).includes(saved.openSelection))) {
+        pendingSelectionRef.current = saved.openSelection as SelectionSlotId;
+      }
       setViewStateLoaded(true);
       await loadSelections();
     };
     init();
   }, []);
+
+  // Runs after the render that has the restored selection (openSelectionView reads it for the Current Selection).
+  const pendingSelectionRef = useRef<SelectionSlotId | null>(null);
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    const slot = pendingSelectionRef.current;
+    if (!slot) return;
+    pendingSelectionRef.current = null;
+    openSelectionView(slot);
+  }, [viewStateLoaded]);
 
   useEffect(() => {
     if (!viewStateLoaded) return;
@@ -889,6 +909,7 @@ export function useAppState() {
         order: currentSelectionOrderIndex,
         templateIds: selectedTemplateIds,
         expandedFolderIds,
+        openSelection: view === 'selection' && selectionSlot ? selectionSlot : null,
       });
       try {
         const written = shopify.storage.set(VIEW_STATE_KEY, state);
@@ -908,6 +929,8 @@ export function useAppState() {
     currentSelectionOrderIndex,
     selectedTemplateIds,
     expandedFolderIds,
+    view,
+    selectionSlot,
   ]);
 
   // Run a search right now (cancelling any pending typed search).
@@ -1076,6 +1099,14 @@ export function useAppState() {
         ...prev,
         [product.id]: nextSelectionOrderIndex(),
       }));
+      // A newly ticked product starts with its in-stock variants only (none when nothing is in stock).
+      const pick = initialVariantPick(product);
+      setSelectedVariantIds((prev: Record<string, string[]>) => {
+        const next = { ...prev };
+        if (pick === undefined) delete next[product.id];
+        else next[product.id] = pick;
+        return next;
+      });
     }
     // Unchecking a product on the main page deletes its note and its variant subset from the
     // current selection: neither exists once the product is no longer selected. A note or variant
@@ -1107,9 +1138,8 @@ export function useAppState() {
     });
   };
 
-  // Toggle one variant of a selected product in/out of its checked subset. Unchecking the LAST
-  // remaining checked variant is refused -- there would be nothing left to render for that product --
-  // so at least one variant always stays selected.
+  // Toggle one variant of a selected product in/out of its checked subset. Every variant may be
+  // unticked: a product with no ticked variant stays ticked but is left out of downloads.
   //
   // Ignores a change event that reports the state this specific variant is already in, the same
   // guard toggleProduct's own checkbox already needs (see its comment above): s-checkbox can
@@ -1126,13 +1156,12 @@ export function useAppState() {
     checked: boolean,
   ): void => {
     setSelectedVariantIds((prev: Record<string, string[]>) => {
-      const current =
-        prev[productId] && prev[productId].length > 0 ? prev[productId] : allVariantIds;
+      // No entry means every variant is ticked; an empty list means none.
+      const current = prev[productId] !== undefined ? prev[productId] : allVariantIds;
       if (current.includes(variantId) === checked) return prev;
       const next = checked
         ? [...current, variantId]
         : current.filter((id: string) => id !== variantId);
-      if (next.length === 0) return prev;
       return { ...prev, [productId]: next };
     });
   };
@@ -1140,7 +1169,7 @@ export function useAppState() {
   // The products each bulk-select button targets: exactly the rows on the page being viewed (displayedProducts), never
   // products from another page, so the merchant pages over and selects more there.
   const bulkTargets = (mode: BulkSelectMode): ProductData[] =>
-    mode === 'shown' ? displayedProducts : displayedProducts.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
+    mode === 'shown' ? displayedProducts : displayedProducts.filter(productHasStock);
 
   const inStockDisplayedCount = bulkTargets('in-stock').length;
 
@@ -1181,6 +1210,34 @@ export function useAppState() {
         for (const p of additions) next[p.id] = nextSelectionOrderIndex();
         return next;
       });
+      // Products that were not ticked yet start with their in-stock variants only.
+      const added = list.filter((p) => !selectedProducts[p.id]);
+      if (added.length > 0) {
+        setSelectedVariantIds((prev: Record<string, string[]>) => {
+          const next = { ...prev };
+          for (const p of added) {
+            const pick = initialVariantPick(p);
+            if (pick === undefined) delete next[p.id];
+            else next[p.id] = pick;
+          }
+          return next;
+        });
+      }
+    } else {
+      // An unticked product loses its variant choice and note, as when unticking it by hand.
+      const ids = new Set(list.map((p) => p.id));
+      setSelectedVariantIds((prev: Record<string, string[]>) => {
+        if (!Object.keys(prev).some((id) => ids.has(id))) return prev;
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setProductNotes((prev: Record<string, string>) => {
+        if (!Object.keys(prev).some((id) => ids.has(id))) return prev;
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
     }
   };
 
@@ -1188,6 +1245,31 @@ export function useAppState() {
   // products it selected; pressing the other button first clears the active button's products, so
   // only one button is ever active.
   const toggleBulkSelect = (mode: BulkSelectMode): void => {
+    if (mode === 'shown') {
+      // Three steps: tick the page's products with their in-stock variants; then tick the variants that left out;
+      // then untick everything on the page. (The second step is skipped when nothing was left out.)
+      const page = bulkTargets('shown');
+      const step = nextSelectAllStep(
+        page,
+        (p) => Boolean(selectedProducts[p.id]),
+        (p) => selectedVariantIds[p.id],
+      );
+      if (step === 'select-in-stock') {
+        setProductsSelected(page, true);
+        setBulkMode('shown');
+      } else if (step === 'select-all') {
+        setSelectedVariantIds((prev: Record<string, string[]>) => {
+          const next = { ...prev };
+          for (const p of page) delete next[p.id];
+          return next;
+        });
+        setBulkMode('shown');
+      } else {
+        setProductsSelected(page, false);
+        setBulkMode(null);
+      }
+      return;
+    }
     if (bulkActive(mode)) {
       setProductsSelected(bulkTargets(mode), false);
       setBulkMode(null);
@@ -1904,7 +1986,7 @@ export function useAppState() {
     selectedTemplates.length > 0 &&
     selectedTemplates.every((t) => t.fileBreak === 'selection' && !templateNeedsSelectionObjects(t.body));
   const canDownload =
-    (selectedProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
+    (printableProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
     selectedTemplates.length > 0;
 
   // Reactively compute the download href + filename from the current selection so a single click on
@@ -1920,7 +2002,7 @@ export function useAppState() {
     setDownloadError('');
     if (
       selectedTemplates.length === 0 ||
-      (selectedProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
+      (printableProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
     ) {
       setDownloadProgress(null);
       return;
@@ -1936,7 +2018,7 @@ export function useAppState() {
                 tpl.title,
                 tpl.body,
                 tpl.extension,
-                selectedProductList,
+                printableProductList,
                 noteObjects,
                 tpl.fileBreak,
                 tpl.mergeCondition,
@@ -1946,7 +2028,7 @@ export function useAppState() {
               )
             : planMultiTemplateDownload(
                 selectedTemplates,
-                selectedProductList,
+                printableProductList,
                 noteObjects,
                 primaryDomain,
                 now,
@@ -1987,7 +2069,7 @@ export function useAppState() {
             for (const id of ids) fileNameByObjectId.set(id, files[index].name);
           }
           const noteById = new Map<string, string>();
-          for (const p of selectedProductList) noteById.set(p.id, p.note || '');
+          for (const p of printableProductList) noteById.set(p.id, p.note || '');
           for (const n of noteObjects) noteById.set(n.id, n.note);
           pendingDownloadTouchesRef.current = Array.from(fileNameByObjectId.entries()).map(
             ([id, fileName]): HistoryTouch => ({
@@ -2034,7 +2116,7 @@ export function useAppState() {
       }
     };
     prepare();
-  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
+  }, [selectedTemplates, printableProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
 
   // Whether the current selection is valid but the content could not be built.
   const downloadBuildFailed = canDownload && downloadFailed;
@@ -2079,7 +2161,7 @@ export function useAppState() {
     if (!previewOpen) return;
     const build = (): void => {
       if (
-        selectedProductList.length === 0 &&
+        printableProductList.length === 0 &&
         noteObjects.length === 0 &&
         !previewEmptySelectionDownloadable
       ) {
@@ -2091,7 +2173,7 @@ export function useAppState() {
           editorTitle,
           editorBody,
           editorExtension,
-          selectedProductList,
+          printableProductList,
           noteObjects,
           editorFileBreak,
           editorMergeCondition,
@@ -2116,7 +2198,7 @@ export function useAppState() {
     editorExtension,
     editorFileBreak,
     editorMergeCondition,
-    selectedProductList,
+    printableProductList,
     noteObjects,
     primaryDomain,
     globalBodiesByTitle,
@@ -2126,7 +2208,7 @@ export function useAppState() {
   const previewPage =
     preview.files.length === 0 ? 0 : Math.min(previewIndex, preview.files.length - 1);
   const canPreview =
-    selectedProductList.length > 0 || noteObjects.length > 0 || previewEmptySelectionDownloadable;
+    printableProductList.length > 0 || noteObjects.length > 0 || previewEmptySelectionDownloadable;
 
   const openPreview = (): void => {
     setPreviewIndex(0);
@@ -2487,7 +2569,7 @@ export function useAppState() {
     setSelectedVariantIds((prev: Record<string, string[]>) => {
       const next = { ...prev };
       for (const p of productsToLoad) {
-        if (p.variants.length > 0 && p.variants.length < p.allVariants.length) {
+        if (p.variants.length < p.allVariants.length) {
           next[p.id] = p.variants.map((v: VariantData) => v.id);
         } else {
           delete next[p.id];
@@ -2553,7 +2635,7 @@ export function useAppState() {
       for (const p of selectionDraft) {
         next[p.id] = p;
         nextNotes[p.id] = p.note || '';
-        if (p.variants.length > 0 && p.variants.length < p.allVariants.length) {
+        if (p.variants.length < p.allVariants.length) {
           nextVariantIds[p.id] = p.variants.map((v: VariantData) => v.id);
         }
       }
@@ -2585,7 +2667,7 @@ export function useAppState() {
         // Only store variantIds when the product's variants are genuinely narrowed (fewer than its
         // full list) -- an entry with every variant selected is stored exactly like a legacy entry
         // (no variantIds field at all), which is what "every variant" already means on read.
-        ...(p.variants.length > 0 && p.variants.length < p.allVariants.length
+        ...(p.variants.length < p.allVariants.length
           ? { variantIds: p.variants.map((v: VariantData) => v.id) }
           : {}),
       }));
@@ -2749,8 +2831,8 @@ export function useAppState() {
     );
   }, [selectionCombinedAll, selectionSearch]);
 
-  // Tick/untick one variant of a product in the open selection's draft. The last ticked variant can't be
-  // unticked (a product needs at least one).
+  // Tick/untick one variant of a product in the open selection's draft. Every variant may be unticked (the product
+  // then has nothing to print and is left out of downloads).
   const setSelectionDraftVariant = (productId: string, variantId: string, checked: boolean): void => {
     setSelectionDraft((prev) =>
       prev.map((p: ProductData) => {
@@ -2760,7 +2842,6 @@ export function useAppState() {
         const ids = new Set(p.variants.map((v: VariantData) => v.id));
         if (checked) ids.add(variantId);
         else ids.delete(variantId);
-        if (ids.size === 0) return p;
         return { ...p, variants: p.allVariants.filter((v: VariantData) => ids.has(v.id)) };
       }),
     );
@@ -2813,6 +2894,7 @@ export function useAppState() {
   }, [historyCombinedAll, historySearch]);
 
   return {
+    printableProductList,
     view, setView, shopIdRef, primaryDomain, setPrimaryDomain, products, setProducts, productSearch,
     setProductSearch, appliedSearch, setAppliedSearch, searchTimerRef, searchNotice, setSearchNotice,
     productPageInfo, setProductPageInfo, productsLoading, setProductsLoading, productError, setProductError,

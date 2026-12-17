@@ -82,6 +82,8 @@ export function makeMainView(s: AppState, shared: SharedViews) {
         </s-banner>
       ) : null}
 
+      {/* A little space between the row of page buttons and the Products / Templates sections. */}
+      <s-box paddingBlockStart="small" />
       <s-grid gridTemplateColumns="2fr 1fr" gap="base">
         <s-section padding="none">
           <s-box padding="base">

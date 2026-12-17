@@ -169,7 +169,8 @@ describe('multi-template download and selection view controls', () => {
     expect(view).toContain('Clear Selected');
     expect(view).toContain('onClick={clearCheckedFromSelectionDraft}');
     expect(view).not.toContain('isPublicSelection ? <s-table-header>Use');
-    expect(view.indexOf('Save\n        </s-button>')).toBeLessThan(view.indexOf('Reorder\n        </s-button>'));
+    expect(view.indexOf('Save\n        </s-button>')).toBeGreaterThan(-1);
+    expect(view).toContain('Reorder\n              </s-button>');
     expect(view).toContain("variant={reorderMode ? 'primary' : undefined}");
     expect(view).toContain('{reorderMode ? (');
     expect(view).toContain('{reorderMode ? <s-table-header>Order</s-table-header> : null}');
@@ -388,5 +389,36 @@ describe('subfolders in the template list', () => {
   it('rows nest: subfolders and templates one level deeper, with a line per level', () => {
     expect(src).toContain('for (const child of item.children) addFolder(child, depth + 1);');
     expect(src).toContain('rows.push(renderFolderRow(item.folder, open, depth, item.path));');
+  });
+});
+
+describe('in-stock variant picks, selection page swap, spacing, remembered selection page', () => {
+  it('ticking a product (by hand or in bulk) starts it with its in-stock variants', () => {
+    expect(src).toContain('const pick = initialVariantPick(product);');
+    expect(src).toContain('const pick = initialVariantPick(p);');
+    expect(src).toContain("mode === 'shown' ? displayedProducts : displayedProducts.filter(productHasStock);");
+    expect(src).toContain('const step = nextSelectAllStep(');
+  });
+  it('every variant may be unticked, and downloads use only products with a ticked variant', () => {
+    expect(src).not.toContain('if (next.length === 0) return prev;');
+    expect(src).not.toContain('if (ids.size === 0) return p;');
+    expect(src).toContain('selectedProductList.filter((p: ProductData) => p.variants.length > 0)');
+    const download = between('const canDownload =', 'const downloadBuildFailed');
+    expect(download).not.toContain('selectedProductList');
+  });
+  it('the selection page has Select All in the header and Reorder beside the selected count', () => {
+    const view = between('const renderSelectionView', 'return { renderSelectionView }');
+    const h = view.indexOf('slot="header-actions"');
+    const header = view.slice(h, view.indexOf('</s-stack>', h));
+    expect(header).toContain('onClick={toggleSelectAllInSelection}');
+    expect(header).not.toContain('Reorder');
+    expect(view.indexOf('Reorder\n')).toBeLessThan(view.indexOf('{checkedItemCount} selected'));
+  });
+  it('a little space sits above the Products / Templates sections', () => {
+    expect(src).toContain('<s-box paddingBlockStart="small" />\n      <s-grid gridTemplateColumns="2fr 1fr" gap="base">');
+  });
+  it('the open selection page is remembered and reopened after a reload', () => {
+    expect(src).toContain("openSelection: view === 'selection' && selectionSlot ? selectionSlot : null,");
+    expect(src).toContain('openSelectionView(slot);');
   });
 });

@@ -189,8 +189,8 @@ export function makeSharedViews(s: AppState) {
   const renderProductRow = (p: ProductData) => {
     // An absent/empty selectedVariantIds entry means "every variant" (see narrowToSelectedVariants).
     const allVariantIds = p.allVariants.map((v: VariantData) => v.id);
-    const checkedVariantIds =
-      selectedVariantIds[p.id] && selectedVariantIds[p.id].length > 0 ? selectedVariantIds[p.id] : allVariantIds;
+    // No entry means every variant is ticked; an empty list means none.
+    const checkedVariantIds = selectedVariantIds[p.id] !== undefined ? selectedVariantIds[p.id] : allVariantIds;
     const isSelected = Boolean(selectedProducts[p.id]);
     // SKUs/barcodes typed or scanned into the search: the variant that matches one exactly is shaded.
     const searchedValues = exactSearchValues(productSearch);

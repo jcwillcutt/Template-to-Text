@@ -44,7 +44,8 @@ function parseSelectionItems(rawValue: any): SelectionEntry[] {
         items.push({
           id: item.id,
           note: typeof item.note === 'string' ? item.note : '',
-          ...(variantIds && variantIds.length > 0 ? { variantIds } : {}),
+          // An empty list is kept: it means no variant of the product is chosen.
+          ...(variantIds ? { variantIds } : {}),
         });
       }
     }
@@ -93,6 +94,7 @@ function mapProduct(node: any): ProductData {
     costPerItem: e.node.inventoryItem?.unitCost?.amount ?? null,
     barcode: e.node.barcode ?? null,
     inventoryQuantity: e.node.inventoryQuantity ?? null,
+    tracked: typeof e.node.inventoryItem?.tracked === 'boolean' ? e.node.inventoryItem.tracked : null,
     selectedOptions: e.node.selectedOptions || [],
   }));
   return {
@@ -124,17 +126,21 @@ function mapProduct(node: any): ProductData {
 }
 
 // Narrow a product's `.variants` to a chosen subset of variant ids (out of `.allVariants`), for
-// partial variant selection. `variantIds` absent, empty, matching nothing, or matching every variant
-// all mean "no narrowing" -- the product's full variant list is used unchanged -- so a stale id (a
-// variant deleted after being selected) degrades to "every variant" rather than an empty product.
+// partial variant selection. `variantIds` absent, matching nothing, or matching every variant all
+// mean "no narrowing" -- the product's full variant list is used unchanged -- so a stale id (a
+// variant deleted after being selected) degrades to "every variant". An EMPTY list means no variant is
+// chosen: the product keeps no variants (it is left out of downloads).
 // Shared by the main page's selectedProductList memo and by openSelectionView's hydration of a saved
 // selection's stored variantIds.
 function narrowToSelectedVariants(
   product: ProductData,
   variantIds: string[] | undefined,
 ): ProductData {
-  if (!variantIds || variantIds.length === 0) {
+  if (!variantIds) {
     return product;
+  }
+  if (variantIds.length === 0) {
+    return { ...product, variants: [] };
   }
   const idSet = new Set(variantIds);
   const narrowed = product.allVariants.filter((v) => idSet.has(v.id));
@@ -157,7 +163,7 @@ function selectionEntriesVariantCount(
   allLoadedProducts: Record<string, ProductData>,
 ): number {
   return entries.reduce((sum, entry) => {
-    if (entry.variantIds && entry.variantIds.length > 0) {
+    if (entry.variantIds) {
       return sum + entry.variantIds.length;
     }
     const product = allLoadedProducts[entry.id];

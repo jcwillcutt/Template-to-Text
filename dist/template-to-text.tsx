@@ -9,6 +9,7 @@ interface VariantData {
   costPerItem: string | null;
   barcode: string | null;
   inventoryQuantity: number | null;
+  tracked?: boolean | null;
   selectedOptions: { name: string; value: string }[];
 }
 interface MetafieldData {
@@ -121,7 +122,7 @@ const PRODUCTS_QUERY = `query SearchProducts($first: Int, $after: String, $last:
               sku
               price
               compareAtPrice
-              inventoryItem { unitCost { amount } }
+              inventoryItem { tracked unitCost { amount } }
               barcode
               inventoryQuantity
               selectedOptions { name value }
@@ -347,7 +348,7 @@ const PRODUCTS_BY_IDS_QUERY = `query ProductsByIds($ids: [ID!]!) {
             sku
             price
             compareAtPrice
-            inventoryItem { unitCost { amount } }
+            inventoryItem { tracked unitCost { amount } }
             barcode
             inventoryQuantity
             selectedOptions { name value }
@@ -390,7 +391,7 @@ function parseSelectionItems(rawValue: any): SelectionEntry[] {
         items.push({
           id: item.id,
           note: typeof item.note === 'string' ? item.note : '',
-          ...(variantIds && variantIds.length > 0 ? { variantIds } : {}),
+          ...(variantIds ? { variantIds } : {}),
         });
       }
     }
@@ -433,6 +434,7 @@ function mapProduct(node: any): ProductData {
     costPerItem: e.node.inventoryItem?.unitCost?.amount ?? null,
     barcode: e.node.barcode ?? null,
     inventoryQuantity: e.node.inventoryQuantity ?? null,
+    tracked: typeof e.node.inventoryItem?.tracked === 'boolean' ? e.node.inventoryItem.tracked : null,
     selectedOptions: e.node.selectedOptions || [],
   }));
   return {
@@ -465,8 +467,11 @@ function narrowToSelectedVariants(
   product: ProductData,
   variantIds: string[] | undefined,
 ): ProductData {
-  if (!variantIds || variantIds.length === 0) {
+  if (!variantIds) {
     return product;
+  }
+  if (variantIds.length === 0) {
+    return { ...product, variants: [] };
   }
   const idSet = new Set(variantIds);
   const narrowed = product.allVariants.filter((v) => idSet.has(v.id));
@@ -480,7 +485,7 @@ function selectionEntriesVariantCount(
   allLoadedProducts: Record<string, ProductData>,
 ): number {
   return entries.reduce((sum, entry) => {
-    if (entry.variantIds && entry.variantIds.length > 0) {
+    if (entry.variantIds) {
       return sum + entry.variantIds.length;
     }
     const product = allLoadedProducts[entry.id];
@@ -4214,6 +4219,7 @@ interface ViewState {
   order: Record<string, number>;
   templateIds: string[];
   expandedFolderIds: string[];
+  openSelection: string | null;
 }
 const VIEW_STATE_KEY = 'view_state';
 const DOWNLOAD_MODE_KEY = 'download_mode';
@@ -4254,6 +4260,7 @@ function parseViewState(raw: unknown): ViewState | null {
     order,
     templateIds: strings(data.templateIds),
     expandedFolderIds: strings(data.expandedFolderIds),
+    openSelection: typeof data.openSelection === 'string' && data.openSelection !== '' ? data.openSelection : null,
   };
 }
 function buildViewState(input: Omit<ViewState, 'v'>): ViewState {
@@ -4273,7 +4280,27 @@ function buildViewState(input: Omit<ViewState, 'v'>): ViewState {
     order: input.order,
     templateIds: input.templateIds,
     expandedFolderIds: input.expandedFolderIds,
+    openSelection: input.openSelection,
   };
+}
+const variantInStock = (v: VariantData): boolean => v.tracked === false || (v.inventoryQuantity ?? 0) > 0;
+const productHasStock = (p: ProductData): boolean => p.allVariants.some(variantInStock);
+function initialVariantPick(p: ProductData): string[] | undefined {
+  const inStock = p.allVariants.filter(variantInStock);
+  return inStock.length === p.allVariants.length ? undefined : inStock.map((v) => v.id);
+}
+type SelectAllStep = 'select-in-stock' | 'select-all' | 'unselect';
+function nextSelectAllStep(
+  page: ProductData[],
+  isSelected: (p: ProductData) => boolean,
+  pickOf: (p: ProductData) => string[] | undefined,
+): SelectAllStep {
+  if (page.some((p) => !isSelected(p))) return 'select-in-stock';
+  const narrowed = page.some((p) => {
+    const pick = pickOf(p);
+    return pick !== undefined && pick.length < p.allVariants.length;
+  });
+  return narrowed ? 'select-all' : 'unselect';
 }
 const ITALIC_UPPER_BASE = 0x1d434;
 const ITALIC_LOWER_BASE = 0x1d44e;
@@ -5117,6 +5144,10 @@ function useAppState() {
       ),
     [selectedProducts, productNotes, selectedVariantIds],
   );
+  const printableProductList = useMemo(
+    () => selectedProductList.filter((p: ProductData) => p.variants.length > 0),
+    [selectedProductList],
+  );
   const currentSelectionVariantCount = useMemo(
     () => selectedProductList.reduce((sum: number, p: ProductData) => sum + p.variants.length, 0),
     [selectedProductList],
@@ -5559,7 +5590,7 @@ function useAppState() {
           const variants: Record<string, string[]> = {};
           const notes: Record<string, string> = {};
           for (const id of kept) {
-            if (saved.variantIds[id] && saved.variantIds[id].length > 0) variants[id] = saved.variantIds[id];
+            if (saved.variantIds[id]) variants[id] = saved.variantIds[id];
             if (saved.notes[id]) notes[id] = saved.notes[id];
           }
           setSelectedVariantIds(variants);
@@ -5572,11 +5603,22 @@ function useAppState() {
         setCurrentSelectionOrderIndex(saved.order);
         currentSelectionOrderCounter.current = Math.max(0, ...Object.values(saved.order));
       }
+      if (saved && saved.openSelection && (saved.openSelection === 'current' || (PUBLIC_SLOTS as string[]).includes(saved.openSelection))) {
+        pendingSelectionRef.current = saved.openSelection as SelectionSlotId;
+      }
       setViewStateLoaded(true);
       await loadSelections();
     };
     init();
   }, []);
+  const pendingSelectionRef = useRef<SelectionSlotId | null>(null);
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    const slot = pendingSelectionRef.current;
+    if (!slot) return;
+    pendingSelectionRef.current = null;
+    openSelectionView(slot);
+  }, [viewStateLoaded]);
   useEffect(() => {
     if (!viewStateLoaded) return;
     const timer = setTimeout(() => {
@@ -5589,6 +5631,7 @@ function useAppState() {
         order: currentSelectionOrderIndex,
         templateIds: selectedTemplateIds,
         expandedFolderIds,
+        openSelection: view === 'selection' && selectionSlot ? selectionSlot : null,
       });
       try {
         const written = shopify.storage.set(VIEW_STATE_KEY, state);
@@ -5607,6 +5650,8 @@ function useAppState() {
     currentSelectionOrderIndex,
     selectedTemplateIds,
     expandedFolderIds,
+    view,
+    selectionSlot,
   ]);
   const applySearchNow = (text: string): void => {
     if (searchTimerRef.current !== null) {
@@ -5733,6 +5778,13 @@ function useAppState() {
         ...prev,
         [product.id]: nextSelectionOrderIndex(),
       }));
+      const pick = initialVariantPick(product);
+      setSelectedVariantIds((prev: Record<string, string[]>) => {
+        const next = { ...prev };
+        if (pick === undefined) delete next[product.id];
+        else next[product.id] = pick;
+        return next;
+      });
     }
     if (!checked) {
       setProductNotes((prev) => {
@@ -5763,18 +5815,16 @@ function useAppState() {
     checked: boolean,
   ): void => {
     setSelectedVariantIds((prev: Record<string, string[]>) => {
-      const current =
-        prev[productId] && prev[productId].length > 0 ? prev[productId] : allVariantIds;
+      const current = prev[productId] !== undefined ? prev[productId] : allVariantIds;
       if (current.includes(variantId) === checked) return prev;
       const next = checked
         ? [...current, variantId]
         : current.filter((id: string) => id !== variantId);
-      if (next.length === 0) return prev;
       return { ...prev, [productId]: next };
     });
   };
   const bulkTargets = (mode: BulkSelectMode): ProductData[] =>
-    mode === 'shown' ? displayedProducts : displayedProducts.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
+    mode === 'shown' ? displayedProducts : displayedProducts.filter(productHasStock);
   const inStockDisplayedCount = bulkTargets('in-stock').length;
   const bulkActive = (mode: BulkSelectMode): boolean => {
     const targets = bulkTargets(mode);
@@ -5805,9 +5855,58 @@ function useAppState() {
         for (const p of additions) next[p.id] = nextSelectionOrderIndex();
         return next;
       });
+      const added = list.filter((p) => !selectedProducts[p.id]);
+      if (added.length > 0) {
+        setSelectedVariantIds((prev: Record<string, string[]>) => {
+          const next = { ...prev };
+          for (const p of added) {
+            const pick = initialVariantPick(p);
+            if (pick === undefined) delete next[p.id];
+            else next[p.id] = pick;
+          }
+          return next;
+        });
+      }
+    } else {
+      const ids = new Set(list.map((p) => p.id));
+      setSelectedVariantIds((prev: Record<string, string[]>) => {
+        if (!Object.keys(prev).some((id) => ids.has(id))) return prev;
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setProductNotes((prev: Record<string, string>) => {
+        if (!Object.keys(prev).some((id) => ids.has(id))) return prev;
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
     }
   };
   const toggleBulkSelect = (mode: BulkSelectMode): void => {
+    if (mode === 'shown') {
+      const page = bulkTargets('shown');
+      const step = nextSelectAllStep(
+        page,
+        (p) => Boolean(selectedProducts[p.id]),
+        (p) => selectedVariantIds[p.id],
+      );
+      if (step === 'select-in-stock') {
+        setProductsSelected(page, true);
+        setBulkMode('shown');
+      } else if (step === 'select-all') {
+        setSelectedVariantIds((prev: Record<string, string[]>) => {
+          const next = { ...prev };
+          for (const p of page) delete next[p.id];
+          return next;
+        });
+        setBulkMode('shown');
+      } else {
+        setProductsSelected(page, false);
+        setBulkMode(null);
+      }
+      return;
+    }
     if (bulkActive(mode)) {
       setProductsSelected(bulkTargets(mode), false);
       setBulkMode(null);
@@ -6357,7 +6456,7 @@ function useAppState() {
     selectedTemplates.length > 0 &&
     selectedTemplates.every((t) => t.fileBreak === 'selection' && !templateNeedsSelectionObjects(t.body));
   const canDownload =
-    (selectedProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
+    (printableProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
     selectedTemplates.length > 0;
   useEffect(() => {
     const buildId = downloadBuildRef.current + 1;
@@ -6367,7 +6466,7 @@ function useAppState() {
     setDownloadError('');
     if (
       selectedTemplates.length === 0 ||
-      (selectedProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
+      (printableProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
     ) {
       setDownloadProgress(null);
       return;
@@ -6382,7 +6481,7 @@ function useAppState() {
                 tpl.title,
                 tpl.body,
                 tpl.extension,
-                selectedProductList,
+                printableProductList,
                 noteObjects,
                 tpl.fileBreak,
                 tpl.mergeCondition,
@@ -6392,7 +6491,7 @@ function useAppState() {
               )
             : planMultiTemplateDownload(
                 selectedTemplates,
-                selectedProductList,
+                printableProductList,
                 noteObjects,
                 primaryDomain,
                 now,
@@ -6420,7 +6519,7 @@ function useAppState() {
             for (const id of ids) fileNameByObjectId.set(id, files[index].name);
           }
           const noteById = new Map<string, string>();
-          for (const p of selectedProductList) noteById.set(p.id, p.note || '');
+          for (const p of printableProductList) noteById.set(p.id, p.note || '');
           for (const n of noteObjects) noteById.set(n.id, n.note);
           pendingDownloadTouchesRef.current = Array.from(fileNameByObjectId.entries()).map(
             ([id, fileName]): HistoryTouch => ({
@@ -6467,7 +6566,7 @@ function useAppState() {
       }
     };
     prepare();
-  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
+  }, [selectedTemplates, printableProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
   const downloadBuildFailed = canDownload && downloadFailed;
   const preparingDownload = downloadProgress !== null;
   const onDownloadClick = (): void => {
@@ -6491,7 +6590,7 @@ function useAppState() {
     if (!previewOpen) return;
     const build = (): void => {
       if (
-        selectedProductList.length === 0 &&
+        printableProductList.length === 0 &&
         noteObjects.length === 0 &&
         !previewEmptySelectionDownloadable
       ) {
@@ -6503,7 +6602,7 @@ function useAppState() {
           editorTitle,
           editorBody,
           editorExtension,
-          selectedProductList,
+          printableProductList,
           noteObjects,
           editorFileBreak,
           editorMergeCondition,
@@ -6527,7 +6626,7 @@ function useAppState() {
     editorExtension,
     editorFileBreak,
     editorMergeCondition,
-    selectedProductList,
+    printableProductList,
     noteObjects,
     primaryDomain,
     globalBodiesByTitle,
@@ -6535,7 +6634,7 @@ function useAppState() {
   const previewPage =
     preview.files.length === 0 ? 0 : Math.min(previewIndex, preview.files.length - 1);
   const canPreview =
-    selectedProductList.length > 0 || noteObjects.length > 0 || previewEmptySelectionDownloadable;
+    printableProductList.length > 0 || noteObjects.length > 0 || previewEmptySelectionDownloadable;
   const openPreview = (): void => {
     setPreviewIndex(0);
     previewFreshRef.current = true;
@@ -6815,7 +6914,7 @@ function useAppState() {
     setSelectedVariantIds((prev: Record<string, string[]>) => {
       const next = { ...prev };
       for (const p of productsToLoad) {
-        if (p.variants.length > 0 && p.variants.length < p.allVariants.length) {
+        if (p.variants.length < p.allVariants.length) {
           next[p.id] = p.variants.map((v: VariantData) => v.id);
         } else {
           delete next[p.id];
@@ -6868,7 +6967,7 @@ function useAppState() {
       for (const p of selectionDraft) {
         next[p.id] = p;
         nextNotes[p.id] = p.note || '';
-        if (p.variants.length > 0 && p.variants.length < p.allVariants.length) {
+        if (p.variants.length < p.allVariants.length) {
           nextVariantIds[p.id] = p.variants.map((v: VariantData) => v.id);
         }
       }
@@ -6894,7 +6993,7 @@ function useAppState() {
       const entries: SelectionEntry[] = selectionDraft.map((p) => ({
         id: p.id,
         note: p.note || '',
-        ...(p.variants.length > 0 && p.variants.length < p.allVariants.length
+        ...(p.variants.length < p.allVariants.length
           ? { variantIds: p.variants.map((v: VariantData) => v.id) }
           : {}),
       }));
@@ -7038,7 +7137,6 @@ function useAppState() {
         const ids = new Set(p.variants.map((v: VariantData) => v.id));
         if (checked) ids.add(variantId);
         else ids.delete(variantId);
-        if (ids.size === 0) return p;
         return { ...p, variants: p.allVariants.filter((v: VariantData) => ids.has(v.id)) };
       }),
     );
@@ -7079,6 +7177,7 @@ function useAppState() {
     );
   }, [historyCombinedAll, historySearch]);
   return {
+    printableProductList,
     view, setView, shopIdRef, primaryDomain, setPrimaryDomain, products, setProducts, productSearch,
     setProductSearch, appliedSearch, setAppliedSearch, searchTimerRef, searchNotice, setSearchNotice,
     productPageInfo, setProductPageInfo, productsLoading, setProductsLoading, productError, setProductError,
@@ -7317,8 +7416,7 @@ function makeSharedViews(s: AppState) {
   );
   const renderProductRow = (p: ProductData) => {
     const allVariantIds = p.allVariants.map((v: VariantData) => v.id);
-    const checkedVariantIds =
-      selectedVariantIds[p.id] && selectedVariantIds[p.id].length > 0 ? selectedVariantIds[p.id] : allVariantIds;
+    const checkedVariantIds = selectedVariantIds[p.id] !== undefined ? selectedVariantIds[p.id] : allVariantIds;
     const isSelected = Boolean(selectedProducts[p.id]);
     const searchedValues = exactSearchValues(productSearch);
     const url = adminProductUrl(p.id, primaryDomain);
@@ -7889,11 +7987,10 @@ function makeSelectionView(s: AppState, shared: SharedViews) {
           Save
         </s-button>
         <s-button
-          variant={reorderMode ? 'primary' : undefined}
-          accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
-          onClick={() => setReorderMode((on: boolean) => !on)}
+          onClick={toggleSelectAllInSelection}
+          disabled={selectionDraft.length + selectionNoteDraft.length === 0}
         >
-          Reorder
+          {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
         </s-button>
       </s-stack>
 
@@ -7941,10 +8038,11 @@ function makeSelectionView(s: AppState, shared: SharedViews) {
             />
             <s-stack direction="inline" gap="small" alignItems="center">
               <s-button
-                onClick={toggleSelectAllInSelection}
-                disabled={selectionDraft.length + selectionNoteDraft.length === 0}
+                variant={reorderMode ? 'primary' : undefined}
+                accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
+                onClick={() => setReorderMode((on: boolean) => !on)}
               >
-                {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
+                Reorder
               </s-button>
               <s-text color="subdued">{checkedItemCount} selected</s-text>
             </s-stack>
@@ -8210,6 +8308,8 @@ function makeMainView(s: AppState, shared: SharedViews) {
         </s-banner>
       ) : null}
 
+      
+      <s-box paddingBlockStart="small" />
       <s-grid gridTemplateColumns="2fr 1fr" gap="base">
         <s-section padding="none">
           <s-box padding="base">

@@ -57,11 +57,10 @@ export function makeSelectionView(s: AppState, shared: SharedViews) {
           Save
         </s-button>
         <s-button
-          variant={reorderMode ? 'primary' : undefined}
-          accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
-          onClick={() => setReorderMode((on: boolean) => !on)}
+          onClick={toggleSelectAllInSelection}
+          disabled={selectionDraft.length + selectionNoteDraft.length === 0}
         >
-          Reorder
+          {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
         </s-button>
       </s-stack>
 
@@ -109,10 +108,11 @@ export function makeSelectionView(s: AppState, shared: SharedViews) {
             />
             <s-stack direction="inline" gap="small" alignItems="center">
               <s-button
-                onClick={toggleSelectAllInSelection}
-                disabled={selectionDraft.length + selectionNoteDraft.length === 0}
+                variant={reorderMode ? 'primary' : undefined}
+                accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
+                onClick={() => setReorderMode((on: boolean) => !on)}
               >
-                {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
+                Reorder
               </s-button>
               <s-text color="subdued">{checkedItemCount} selected</s-text>
             </s-stack>
