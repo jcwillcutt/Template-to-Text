@@ -2,7 +2,6 @@
 // Moved verbatim out of the former single Extension component; `s` is the app state (see app-state.tsx).
 export function makeMainView(s: AppState, shared: SharedViews) {
   const {
-    htmlOpenMode, lastClickOpened,
     folderModalParentId, movingFolderId, moveFolderTo, productSearch, appliedSearch, searchNotice, productsLoading,
     productError, noteObjects, noteDraftText, setNoteDraftText, refreshing, selectionsError, templates,
     templatesLoading, templateError, templateSearch, setTemplateSearch, templateSort, setTemplateSort,
@@ -41,29 +40,15 @@ export function makeMainView(s: AppState, shared: SharedViews) {
             Refresh Page
           </s-button>
           {canDownload && download ? (
-            download.openHref ? (
-              // A single HTML page with opening turned on: the click opens it in a new tab; the confirmation popup
-              // offers the download.
-              <s-link
-                href={download.openHref}
-                target="_blank"
-                commandFor="download-confirm-modal"
-                command="--show"
-                onClick={onDownloadClick}
-              >
-                <s-button variant="primary">{htmlOpenMode === 'open' ? 'Open File' : 'Open and Download'}</s-button>
-              </s-link>
-            ) : (
-              <s-link
-                href={download.href}
-                download={download.name}
-                commandFor="download-confirm-modal"
-                command="--show"
-                onClick={onDownloadClick}
-              >
-                <s-button variant="primary">Download Files</s-button>
-              </s-link>
-            )
+            <s-link
+              href={download.href}
+              download={download.name}
+              commandFor="download-confirm-modal"
+              command="--show"
+              onClick={onDownloadClick}
+            >
+              <s-button variant="primary">Download Files</s-button>
+            </s-link>
           ) : (
             <s-button variant="primary" disabled loading={preparingDownload}>
               Download Files
@@ -553,26 +538,8 @@ export function makeMainView(s: AppState, shared: SharedViews) {
         </s-button>
       </s-modal>
 
-      <s-modal id="download-confirm-modal" heading={lastClickOpened ? 'Opened in a new tab' : 'Download started'}>
-        {lastClickOpened && download ? (
-          <s-stack gap="base">
-            <s-text>{`${confirmedName} was opened in a new tab.`}</s-text>
-            {htmlOpenMode === 'both' ? (
-              <s-link href={download.href} download={download.name}>
-                <s-button variant="primary">{`Download ${download.name}`}</s-button>
-              </s-link>
-            ) : (
-              <s-stack gap="small-200">
-                <s-text color="subdued">If no tab opened, your browser blocked it; download the file instead:</s-text>
-                <s-link href={download.href} download={download.name}>
-                  {`Download ${download.name}`}
-                </s-link>
-              </s-stack>
-            )}
-          </s-stack>
-        ) : (
-          <s-text>{confirmedName} has been downloaded to your computer.</s-text>
-        )}
+      <s-modal id="download-confirm-modal" heading="Download started">
+        <s-text>{confirmedName} has been downloaded to your computer.</s-text>
         <s-button
           slot="primary-action"
           variant="primary"

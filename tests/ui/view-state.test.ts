@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildViewState, parseViewState, parseDownloadMode, parseSingleFileAsZip, parseHtmlOpenMode, isHtmlFileName } from '../../src/ui/view-state';
+import { buildViewState, parseViewState, parseDownloadMode, parseSingleFileAsZip } from '../../src/ui/view-state';
 import { formatSelectedSummary } from '../../src/format/helpers';
 
 describe('view state', () => {
@@ -65,21 +65,5 @@ describe('remembered selection page and empty variant picks', () => {
     const back = parseViewState(JSON.parse(JSON.stringify(st)));
     expect(back?.openSelection).toBe('current');
     expect(back?.variantIds).toEqual({ p1: [] });
-  });
-});
-
-describe('HTML open setting', () => {
-  it('reads a saved choice, defaulting to download only', () => {
-    expect(parseHtmlOpenMode('open')).toBe('open');
-    expect(parseHtmlOpenMode('both')).toBe('both');
-    expect(parseHtmlOpenMode('download')).toBe('download');
-    expect(parseHtmlOpenMode(undefined)).toBe('download');
-    expect(parseHtmlOpenMode('x')).toBe('download');
-  });
-  it('recognizes HTML file names', () => {
-    expect(isHtmlFileName('tags.html')).toBe(true);
-    expect(isHtmlFileName('TAGS.HTM')).toBe(true);
-    expect(isHtmlFileName('tags.csv')).toBe(false);
-    expect(isHtmlFileName('tags.zip')).toBe(false);
   });
 });

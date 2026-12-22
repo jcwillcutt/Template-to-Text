@@ -1728,7 +1728,7 @@ function buildZipBase64(entries: ZipEntry[]): string {
   return base64FromBytes(full);
 }
 function singleFileDataUrl(content: string): string {
-  return `data:application/zip;base64,${base64FromBytes(utf8Bytes(content))}`;
+  return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
 }
 function zipNameForFile(fileName: string): string {
   const dot = fileName.lastIndexOf('.');
@@ -1749,23 +1749,6 @@ function formatTimestamp(date: Date): string {
     '-' +
     pad(date.getSeconds())
   );
-}
-function htmlPageUrl(content: string): string {
-  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob === 'function') {
-    try {
-      return URL.createObjectURL(new Blob([content], { type: 'text/html;charset=utf-8' }));
-    } catch {
-    }
-  }
-  return `data:text/html;charset=utf-8;base64,${base64FromBytes(utf8Bytes(content))}`;
-}
-function releaseHtmlPageUrl(url: string): void {
-  if (url.indexOf('blob:') === 0 && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-    }
-  }
 }
 function expandProductToRows(product: ProductData): ProductData[] {
   if (!product.variants || product.variants.length <= 1) {
@@ -4244,12 +4227,6 @@ const SINGLE_FILE_ZIP_KEY = 'single_file_zip';
 function parseSingleFileAsZip(raw: unknown): boolean {
   return raw !== false;
 }
-type HtmlOpenMode = 'download' | 'open' | 'both';
-const HTML_OPEN_KEY = 'html_open_mode';
-function parseHtmlOpenMode(raw: unknown): HtmlOpenMode {
-  return raw === 'open' || raw === 'both' ? raw : 'download';
-}
-const isHtmlFileName = (name: string): boolean => /\.html?$/i.test(name);
 function parseDownloadMode(raw: unknown): 'grouped' | 'alternate' {
   return raw === 'alternate' ? 'alternate' : 'grouped';
 }
@@ -5111,9 +5088,6 @@ function useAppState() {
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
   const [downloadMode, setDownloadMode] = useState<MultiDownloadMode>('grouped');
   const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
-  const [htmlOpenMode, setHtmlOpenMode] = useState<HtmlOpenMode>('download');
-  const [lastClickOpened, setLastClickOpened] = useState<boolean>(false);
-  const openUrlRef = useRef<string | null>(null);
   const [reorderMode, setReorderMode] = useState<boolean>(false);
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
   const templateWasSelectedRef = useRef<boolean>(false);
@@ -5147,7 +5121,7 @@ function useAppState() {
     mergeCondition: '',
   });
   const [confirmedName, setConfirmedName] = useState<string>('');
-  const [download, setDownload] = useState<{ href: string; name: string; isZip: boolean; openHref?: string } | null>(
+  const [download, setDownload] = useState<{ href: string; name: string; isZip: boolean } | null>(
     null,
   );
   const [downloadProgress, setDownloadProgress] = useState<{
@@ -5586,7 +5560,6 @@ function useAppState() {
       try {
         setDownloadMode(parseDownloadMode(await shopify.storage.get(DOWNLOAD_MODE_KEY)));
         setSingleFileAsZip(parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY)));
-        setHtmlOpenMode(parseHtmlOpenMode(await shopify.storage.get(HTML_OPEN_KEY)));
       } catch {
       }
       let saved: ViewState | null = null;
@@ -6234,14 +6207,6 @@ function useAppState() {
     } catch {
     }
   };
-  const chooseHtmlOpenMode = (mode: HtmlOpenMode): void => {
-    setHtmlOpenMode(mode);
-    try {
-      const written = shopify.storage.set(HTML_OPEN_KEY, mode);
-      if (written && typeof written.catch === 'function') written.catch(() => undefined);
-    } catch {
-    }
-  };
   const chooseSingleFileAsZip = (asZip: boolean): void => {
     setSingleFileAsZip(asZip);
     try {
@@ -6566,23 +6531,17 @@ function useAppState() {
         }
         if (plan.zipName == null) {
           const single = files[0];
-          const openHref =
-            htmlOpenMode !== 'download' && isHtmlFileName(single.name) ? htmlPageUrl(single.content) : undefined;
-          if (openUrlRef.current && openUrlRef.current !== openHref) releaseHtmlPageUrl(openUrlRef.current);
-          openUrlRef.current = openHref ?? null;
           if (singleFileAsZip) {
             setDownload({
               href: `data:application/zip;base64,${buildZipBase64([single])}`,
               name: zipNameForFile(single.name),
               isZip: true,
-              openHref,
             });
           } else {
             setDownload({
               href: singleFileDataUrl(single.content),
               name: single.name,
               isZip: false,
-              openHref,
             });
           }
           setDownloadProgress(null);
@@ -6607,13 +6566,12 @@ function useAppState() {
       }
     };
     prepare();
-  }, [selectedTemplates, printableProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip, htmlOpenMode]);
+  }, [selectedTemplates, printableProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
   const downloadBuildFailed = canDownload && downloadFailed;
   const preparingDownload = downloadProgress !== null;
   const onDownloadClick = (): void => {
     if (!download) return;
     setConfirmedName(download.name);
-    setLastClickOpened(Boolean(download.openHref));
     if (pendingDownloadTouchesRef.current.length > 0) {
       const touches = pendingDownloadTouchesRef.current;
       mutateHistory((current) => applyHistoryTouches(current, touches));
@@ -7219,7 +7177,6 @@ function useAppState() {
     );
   }, [historyCombinedAll, historySearch]);
   return {
-    htmlOpenMode, chooseHtmlOpenMode, lastClickOpened,
     printableProductList,
     view, setView, shopIdRef, primaryDomain, setPrimaryDomain, products, setProducts, productSearch,
     setProductSearch, appliedSearch, setAppliedSearch, searchTimerRef, searchNotice, setSearchNotice,
@@ -8279,7 +8236,6 @@ function makeSelectionView(s: AppState, shared: SharedViews) {
 }
 function makeMainView(s: AppState, shared: SharedViews) {
   const {
-    htmlOpenMode, lastClickOpened,
     folderModalParentId, movingFolderId, moveFolderTo, productSearch, appliedSearch, searchNotice, productsLoading,
     productError, noteObjects, noteDraftText, setNoteDraftText, refreshing, selectionsError, templates,
     templatesLoading, templateError, templateSearch, setTemplateSearch, templateSort, setTemplateSort,
@@ -8310,27 +8266,15 @@ function makeMainView(s: AppState, shared: SharedViews) {
             Refresh Page
           </s-button>
           {canDownload && download ? (
-            download.openHref ? (
-              <s-link
-                href={download.openHref}
-                target="_blank"
-                commandFor="download-confirm-modal"
-                command="--show"
-                onClick={onDownloadClick}
-              >
-                <s-button variant="primary">{htmlOpenMode === 'open' ? 'Open File' : 'Open and Download'}</s-button>
-              </s-link>
-            ) : (
-              <s-link
-                href={download.href}
-                download={download.name}
-                commandFor="download-confirm-modal"
-                command="--show"
-                onClick={onDownloadClick}
-              >
-                <s-button variant="primary">Download Files</s-button>
-              </s-link>
-            )
+            <s-link
+              href={download.href}
+              download={download.name}
+              commandFor="download-confirm-modal"
+              command="--show"
+              onClick={onDownloadClick}
+            >
+              <s-button variant="primary">Download Files</s-button>
+            </s-link>
           ) : (
             <s-button variant="primary" disabled loading={preparingDownload}>
               Download Files
@@ -8804,26 +8748,8 @@ function makeMainView(s: AppState, shared: SharedViews) {
         </s-button>
       </s-modal>
 
-      <s-modal id="download-confirm-modal" heading={lastClickOpened ? 'Opened in a new tab' : 'Download started'}>
-        {lastClickOpened && download ? (
-          <s-stack gap="base">
-            <s-text>{`${confirmedName} was opened in a new tab.`}</s-text>
-            {htmlOpenMode === 'both' ? (
-              <s-link href={download.href} download={download.name}>
-                <s-button variant="primary">{`Download ${download.name}`}</s-button>
-              </s-link>
-            ) : (
-              <s-stack gap="small-200">
-                <s-text color="subdued">If no tab opened, your browser blocked it; download the file instead:</s-text>
-                <s-link href={download.href} download={download.name}>
-                  {`Download ${download.name}`}
-                </s-link>
-              </s-stack>
-            )}
-          </s-stack>
-        ) : (
-          <s-text>{confirmedName} has been downloaded to your computer.</s-text>
-        )}
+      <s-modal id="download-confirm-modal" heading="Download started">
+        <s-text>{confirmedName} has been downloaded to your computer.</s-text>
         <s-button
           slot="primary-action"
           variant="primary"
@@ -8868,7 +8794,6 @@ function makeMainView(s: AppState, shared: SharedViews) {
 }
 function makeSettingsView(s: AppState, shared: SharedViews) {
   const {
-    htmlOpenMode, chooseHtmlOpenMode,
     primaryDomain, historyLoading, historyError, historySearch, setHistorySearch, downloadMode, singleFileAsZip,
     backToMain, openGlobalVarsPage, chooseDownloadMode, chooseSingleFileAsZip, historyCombinedAll,
     historyRowsFiltered
@@ -9013,31 +8938,6 @@ function makeSettingsView(s: AppState, shared: SharedViews) {
               Download the file itself (some browsers ignore this)
             </s-choice>
           </s-choice-list>
-          <s-choice-list
-            label="A download that is one HTML file"
-            name="html-open-mode"
-            onChange={(e: any) => {
-              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
-              if (value === 'open' || value === 'both' || value === 'download') chooseHtmlOpenMode(value);
-            }}
-          >
-            <s-choice value="open" selected={htmlOpenMode === 'open'}>
-              Open HTML on Download
-            </s-choice>
-            <s-choice value="both" selected={htmlOpenMode === 'both'}>
-              Open HTML and Download
-            </s-choice>
-            <s-choice value="download" selected={htmlOpenMode === 'download'}>
-              Download HTML Only
-            </s-choice>
-          </s-choice-list>
-          <s-text color="subdued">
-            {htmlOpenMode === 'download'
-              ? 'The HTML file is downloaded like any other file.'
-              : htmlOpenMode === 'open'
-                ? 'Download Files opens the page in a new tab instead of downloading it.'
-                : 'Download Files opens the page in a new tab; the popup that follows has a button to download it too.'}
-          </s-text>
           <s-text color="subdued">
             {downloadMode === 'grouped'
               ? 'One zip (multiple-templates-DATE) holding each template’s usual files or folder.'

@@ -183,12 +183,11 @@ export function buildZipBase64(entries: ZipEntry[]): string {
   return base64FromBytes(full);
 }
 
-// The download link for a single (non-zip) file. In the admin, only links declared as zip have been seen to download:
-// a percent-encoded text link and a base64 `application/octet-stream` link were both silently ignored. So the file is
-// declared as zip too (an experiment); its real name and extension come from the link's `download` attribute, and the
-// content is the file itself, unchanged.
+// The download link for a single (non-zip) file. Base64 with a generic binary type, exactly like the zip link that is
+// known to download: a percent-encoded text data link was silently ignored by the browser. The file name (with its
+// extension) comes from the link's `download` attribute.
 export function singleFileDataUrl(content: string): string {
-  return `data:application/zip;base64,${base64FromBytes(utf8Bytes(content))}`;
+  return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
 }
 
 // `report.csv` -> `report.zip`: the name of the zip a single file is wrapped in.
@@ -212,28 +211,4 @@ export function formatTimestamp(date: Date): string {
     '-' +
     pad(date.getSeconds())
   );
-}
-
-// An address for opening an HTML page in a new browser tab. A `blob:` address where the browser offers one (browsers
-// refuse to open a `data:` page in a new tab), otherwise a `data:` address. Release a blob address with
-// releaseHtmlPageUrl once it is no longer offered.
-export function htmlPageUrl(content: string): string {
-  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob === 'function') {
-    try {
-      return URL.createObjectURL(new Blob([content], { type: 'text/html;charset=utf-8' }));
-    } catch {
-      // fall through to a data address
-    }
-  }
-  return `data:text/html;charset=utf-8;base64,${base64FromBytes(utf8Bytes(content))}`;
-}
-
-export function releaseHtmlPageUrl(url: string): void {
-  if (url.indexOf('blob:') === 0 && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-      // nothing to release
-    }
-  }
 }

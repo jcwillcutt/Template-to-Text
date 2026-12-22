@@ -182,9 +182,7 @@ describe('multi-template download and selection view controls', () => {
 
 describe('product title links', () => {
   it('open the product through an in-admin shopify:// link without a new browser tab, and do not toggle the row', () => {
-    // The only new-tab link is the optional "open the HTML page" download (Download Settings), never a product link.
-    expect(src.match(/target="_blank"/g)).toHaveLength(1);
-    expect(src).toContain('href={download.openHref}\n                target="_blank"');
+    expect(src).not.toContain('target="_blank"');
     expect(src.match(/onClick=\{\(e: any\) => e\.stopPropagation\(\)\}/g)?.length).toBeGreaterThanOrEqual(3);
   });
 });
@@ -422,20 +420,5 @@ describe('in-stock variant picks, selection page swap, spacing, remembered selec
   it('the open selection page is remembered and reopened after a reload', () => {
     expect(src).toContain("openSelection: view === 'selection' && selectionSlot ? selectionSlot : null,");
     expect(src).toContain('openSelectionView(slot);');
-  });
-});
-
-describe('opening a single HTML download in a new tab', () => {
-  it('Download Settings offers the three HTML choices, saved in extension storage', () => {
-    expect(src).toContain('Open HTML on Download');
-    expect(src).toContain('Open HTML and Download');
-    expect(src).toContain('Download HTML Only');
-    expect(src).toContain('shopify.storage.set(HTML_OPEN_KEY, mode)');
-    expect(src).toContain('setHtmlOpenMode(parseHtmlOpenMode(await shopify.storage.get(HTML_OPEN_KEY)));');
-  });
-  it('only a single HTML file gets a page address, and the popup offers the download', () => {
-    expect(src).toContain("htmlOpenMode !== 'download' && isHtmlFileName(single.name) ? htmlPageUrl(single.content) : undefined;");
-    expect(src).toContain('releaseHtmlPageUrl(openUrlRef.current)');
-    expect(src).toContain("heading={lastClickOpened ? 'Opened in a new tab' : 'Download started'}");
   });
 });
