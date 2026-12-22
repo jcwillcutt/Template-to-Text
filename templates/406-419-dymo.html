@@ -21,8 +21,8 @@
   .qr img, .image img { display: block; width: 100%; height: 100%; object-fit: contain; }
   .qr img { image-rendering: pixelated; }
   .rect { border: calc(20in / 1440) solid #000; }
-  .c39 { display: flex; flex-direction: column; }
-  .c39 svg { flex: 1 1 auto; width: 100%; min-height: 0; display: block; }
+  .c39 { display: flex; flex-direction: column; align-items: center; }
+  .c39 svg { flex: 1 1 auto; max-width: 100%; min-height: 0; display: block; }
   .c39 .hr { font-size: 10pt; line-height: 1.1; text-align: center; white-space: nowrap; }
   .print-bar { display: none; }
   @media screen {
@@ -38,8 +38,10 @@
 <script>
 (function () {
   // Code 39: each character is 9 elements (bar, space, bar, ...), w = wide, n = narrow; characters are separated by a
-  // narrow space and wrapped in the * start/stop character. The barcode is drawn to fill its whole box, so a long
-  // serial gets thinner bars and a short one wider bars, instead of a fixed DYMO size that can come out too small.
+  // narrow space and wrapped in the * start/stop character. The barcode is as wide as its box allows, so a long serial
+  // gets thinner bars and a short one wider bars, instead of a fixed DYMO size that can come out too small. Every bar is a
+  // whole number of printer dots (DOT_DPI), so all narrow bars print exactly alike and every wide bar is exactly WIDE
+  // times as wide: stretched to a fractional width, the bars would print at uneven widths.
   var P = {
     '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn','6':'nnwwwnnnn',
     '7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn','A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw',
@@ -49,7 +51,7 @@
     'Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','$':'nwnwnwnnn','/':'nwnwnnnwn','+':'nwnnnwnwn',
     '%':'nnnwnwnwn','*':'nwnnwnwnn'
   };
-  var WIDE = 3, QUIET = 10;
+  var WIDE = 3, QUIET = 10, DOT_DPI = 300;
   function drawCode39(el) {
     var text = (el.getAttribute('data-code') || '').replace(/\s+/g, ' ').trim().toUpperCase().replace(/[^0-9A-Z\-. $\/+%]/g, '');
     if (!text) { el.innerHTML = ''; return; }
@@ -64,8 +66,12 @@
       if (c < chars.length - 1) x += 1;
     }
     x += QUIET;
-    el.innerHTML = '<svg viewBox="0 0 ' + x + ' 1" preserveAspectRatio="none" shape-rendering="crispEdges">' + rects + '</svg>' +
-      '<div class="hr">' + text + '</div>';
+    // The widest whole number of printer dots per narrow bar that still fits the box (at least 1).
+    var boxInches = el.clientWidth / 96;
+    var dots = Math.max(1, Math.floor((boxInches * DOT_DPI) / x));
+    var widthInches = (x * dots) / DOT_DPI;
+    el.innerHTML = '<svg viewBox="0 0 ' + x + ' 1" preserveAspectRatio="none" shape-rendering="crispEdges" style="width:' +
+      widthInches + 'in">' + rects + '</svg>' + '<div class="hr">' + text + '</div>';
   }
   // DYMO "shrink to fit" text: make the font smaller until the text fits its box.
   function fit(el) {
