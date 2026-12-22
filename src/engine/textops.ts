@@ -154,12 +154,80 @@ function toCode39(text: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+// Output escaping: make a value safe to place inside a CSV/TSV/JSON/HTML/XML file or a URL, so characters that mean
+// something in that format are read as plain text. A `{{ /return }}` or `{{ /tab }}` inside the content is still a
+// placeholder at this point (NEWLINE_SENTINEL / TAB_SENTINEL), so it is treated as the line break or tab it becomes.
+const NEWLINE_MARK = String.fromCharCode(1);
+const TAB_MARK = String.fromCharCode(5);
+
+// CSV (RFC 4180): wrapped in double quotes, with inner quotes doubled, when it contains a comma, quote, line break or
+// leading/trailing space; `always` wraps every value.
+function escapeCsv(text: string, always: boolean): string {
+  const needsQuotes = always || /[",\r\n\u0001]/.test(text) || /^\s|\s$/.test(text);
+  return needsQuotes ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+// TSV has no quoting: tabs and line breaks inside a value become a space.
+function escapeTsv(text: string): string {
+  return text.replace(/[\t\u0005]/g, ' ').replace(/\r\n|[\r\n\u0001]/g, ' ');
+}
+
+// JSON string content (without the surrounding quotes, which the template writes itself).
+function escapeJson(text: string): string {
+  let out = '';
+  for (const c of text) {
+    const code = c.charCodeAt(0);
+    if (c === '"') out += '\\"';
+    else if (c === '\\') out += '\\\\';
+    else if (c === '\n' || c === NEWLINE_MARK) out += '\\n';
+    else if (c === '\r') out += '\\r';
+    else if (c === '\t' || c === TAB_MARK) out += '\\t';
+    // The space placeholder and the loop break/skip markers (2, 3, 4) are left for the engine to resolve.
+    else if (code < 0x20 && code !== 2 && code !== 3 && code !== 4) out += '\\u' + ('000' + code.toString(16)).slice(-4);
+    else out += c;
+  }
+  return out;
+}
+
+function escapeMarkup(text: string, apostrophe: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, apostrophe);
+}
+
 export const CASE_MODES = [
   'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
+  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url', 'fN', 'rN',
 ];
+
+// Largest decimal count fN / rN accept.
+const MAX_DECIMALS = 20;
+
+// fN: the number rounded DOWN to N decimals (f0 is floor); rN: rounded to the nearest (half away from zero). The
+// result always has exactly N decimals (r2 of 12.5 is 12.50). Floating-point noise is removed first, so 1.15 with f2
+// is 1.15, not 1.14. Text that is not a number is returned unchanged.
+function toDecimals(text: string, decimals: number, round: boolean): string {
+  const trimmed = text.trim();
+  if (trimmed === '' || !/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(trimmed)) return text;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return text;
+  const scale = Math.pow(10, decimals);
+  const scaled = Number((value * scale).toPrecision(15));
+  const whole = round ? Math.sign(scaled) * Math.round(Math.abs(scaled)) : Math.floor(scaled);
+  const result = whole / scale;
+  return (result === 0 ? 0 : result).toFixed(decimals);
+}
 
 // Convert text to CASE (see the syntax guide for what each does). Returns null for an unknown CASE.
 export function applyCase(text: string, mode: string): string | null {
+  const decimals = /^([fr])(\d+)$/i.exec(mode.trim());
+  if (decimals) {
+    const n = Number(decimals[2]);
+    return n > MAX_DECIMALS ? null : toDecimals(text, n, decimals[1].toLowerCase() === 'r');
+  }
   switch (mode.trim().toLowerCase()) {
     case 'upper':
       return text.toUpperCase();
@@ -188,6 +256,20 @@ export function applyCase(text: string, mode: string): string | null {
       return toCode39(text);
     case 'ascii':
       return toAscii(text);
+    case 'csv':
+      return escapeCsv(text, false);
+    case 'csv-quoted':
+      return escapeCsv(text, true);
+    case 'tsv':
+      return escapeTsv(text);
+    case 'json':
+      return escapeJson(text);
+    case 'html':
+      return escapeMarkup(text, '&#39;');
+    case 'xml':
+      return escapeMarkup(text, '&apos;');
+    case 'url':
+      return encodeURIComponent(text.split(NEWLINE_MARK).join('\n').split(TAB_MARK).join('\t'));
     default:
       return null;
   }

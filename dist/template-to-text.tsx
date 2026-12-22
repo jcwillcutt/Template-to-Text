@@ -9,6 +9,7 @@ interface VariantData {
   costPerItem: string | null;
   barcode: string | null;
   inventoryQuantity: number | null;
+  tracked?: boolean | null;
   selectedOptions: { name: string; value: string }[];
 }
 interface MetafieldData {
@@ -41,6 +42,7 @@ type FileBreak = 'selection' | 'object' | 'product' | 'note' | 'variant';
 interface TemplateFolder {
   id: string;
   name: string;
+  parentId?: string | null;
   pinned?: boolean;
   pinnedAt?: number | null;
 }
@@ -120,7 +122,7 @@ const PRODUCTS_QUERY = `query SearchProducts($first: Int, $after: String, $last:
               sku
               price
               compareAtPrice
-              inventoryItem { unitCost { amount } }
+              inventoryItem { tracked unitCost { amount } }
               barcode
               inventoryQuantity
               selectedOptions { name value }
@@ -166,6 +168,7 @@ function parseFolders(rawValue: any): TemplateFolder[] {
         list.push({
           id: typeof item.id === 'string' && item.id ? item.id : generateFolderId(),
           name: item.name,
+          parentId: typeof item.parentId === 'string' && item.parentId ? item.parentId : null,
           pinned: item.pinned === true,
           pinnedAt: typeof item.pinnedAt === 'number' && Number.isFinite(item.pinnedAt) ? item.pinnedAt : null,
         });
@@ -345,7 +348,7 @@ const PRODUCTS_BY_IDS_QUERY = `query ProductsByIds($ids: [ID!]!) {
             sku
             price
             compareAtPrice
-            inventoryItem { unitCost { amount } }
+            inventoryItem { tracked unitCost { amount } }
             barcode
             inventoryQuantity
             selectedOptions { name value }
@@ -388,7 +391,7 @@ function parseSelectionItems(rawValue: any): SelectionEntry[] {
         items.push({
           id: item.id,
           note: typeof item.note === 'string' ? item.note : '',
-          ...(variantIds && variantIds.length > 0 ? { variantIds } : {}),
+          ...(variantIds ? { variantIds } : {}),
         });
       }
     }
@@ -431,6 +434,7 @@ function mapProduct(node: any): ProductData {
     costPerItem: e.node.inventoryItem?.unitCost?.amount ?? null,
     barcode: e.node.barcode ?? null,
     inventoryQuantity: e.node.inventoryQuantity ?? null,
+    tracked: typeof e.node.inventoryItem?.tracked === 'boolean' ? e.node.inventoryItem.tracked : null,
     selectedOptions: e.node.selectedOptions || [],
   }));
   return {
@@ -463,8 +467,11 @@ function narrowToSelectedVariants(
   product: ProductData,
   variantIds: string[] | undefined,
 ): ProductData {
-  if (!variantIds || variantIds.length === 0) {
+  if (!variantIds) {
     return product;
+  }
+  if (variantIds.length === 0) {
+    return { ...product, variants: [] };
   }
   const idSet = new Set(variantIds);
   const narrowed = product.allVariants.filter((v) => idSet.has(v.id));
@@ -478,7 +485,7 @@ function selectionEntriesVariantCount(
   allLoadedProducts: Record<string, ProductData>,
 ): number {
   return entries.reduce((sum, entry) => {
-    if (entry.variantIds && entry.variantIds.length > 0) {
+    if (entry.variantIds) {
       return sum + entry.variantIds.length;
     }
     const product = allLoadedProducts[entry.id];
@@ -679,6 +686,9 @@ function globalBracesMarker(name: string): string {
 }
 function globalLimitMarker(name: string): string {
   return `[[ global variable "${name}" was not expanded -- too many nested expansions, it probably refers to itself ]]`;
+}
+function mathNotFiniteMarker(expression: string): string {
+  return `[[ equation "${expression}" divides by zero ]]`;
 }
 function unknownOptionMarker(tag: string, value: string, options: string[]): string {
   return `[[ unknown ${tag} option "${value}" -- use one of: ${options.join(', ')} ]]`;
@@ -1314,10 +1324,59 @@ function toCode39(text: string): string {
     .replace(/-{2,}/g, '-')
     .replace(/^-+|-+$/g, '');
 }
+const NEWLINE_MARK = String.fromCharCode(1);
+const TAB_MARK = String.fromCharCode(5);
+function escapeCsv(text: string, always: boolean): string {
+  const needsQuotes = always || /[",\r\n\u0001]/.test(text) || /^\s|\s$/.test(text);
+  return needsQuotes ? `"${text.replace(/"/g, '""')}"` : text;
+}
+function escapeTsv(text: string): string {
+  return text.replace(/[\t\u0005]/g, ' ').replace(/\r\n|[\r\n\u0001]/g, ' ');
+}
+function escapeJson(text: string): string {
+  let out = '';
+  for (const c of text) {
+    const code = c.charCodeAt(0);
+    if (c === '"') out += '\\"';
+    else if (c === '\\') out += '\\\\';
+    else if (c === '\n' || c === NEWLINE_MARK) out += '\\n';
+    else if (c === '\r') out += '\\r';
+    else if (c === '\t' || c === TAB_MARK) out += '\\t';
+    else if (code < 0x20 && code !== 2 && code !== 3 && code !== 4) out += '\\u' + ('000' + code.toString(16)).slice(-4);
+    else out += c;
+  }
+  return out;
+}
+function escapeMarkup(text: string, apostrophe: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, apostrophe);
+}
 const CASE_MODES = [
   'upper', 'lower', 'title', 'sentence', 'swap', 'camel', 'pascal', 'snake', 'kebab', 'constant', 'code-39', 'ascii',
+  'csv', 'csv-quoted', 'tsv', 'json', 'html', 'xml', 'url', 'fN', 'rN',
 ];
+const MAX_DECIMALS = 20;
+function toDecimals(text: string, decimals: number, round: boolean): string {
+  const trimmed = text.trim();
+  if (trimmed === '' || !/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(trimmed)) return text;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return text;
+  const scale = Math.pow(10, decimals);
+  const scaled = Number((value * scale).toPrecision(15));
+  const whole = round ? Math.sign(scaled) * Math.round(Math.abs(scaled)) : Math.floor(scaled);
+  const result = whole / scale;
+  return (result === 0 ? 0 : result).toFixed(decimals);
+}
 function applyCase(text: string, mode: string): string | null {
+  const decimals = /^([fr])(\d+)$/i.exec(mode.trim());
+  if (decimals) {
+    const n = Number(decimals[2]);
+    return n > MAX_DECIMALS ? null : toDecimals(text, n, decimals[1].toLowerCase() === 'r');
+  }
   switch (mode.trim().toLowerCase()) {
     case 'upper':
       return text.toUpperCase();
@@ -1346,6 +1405,20 @@ function applyCase(text: string, mode: string): string | null {
       return toCode39(text);
     case 'ascii':
       return toAscii(text);
+    case 'csv':
+      return escapeCsv(text, false);
+    case 'csv-quoted':
+      return escapeCsv(text, true);
+    case 'tsv':
+      return escapeTsv(text);
+    case 'json':
+      return escapeJson(text);
+    case 'html':
+      return escapeMarkup(text, '&#39;');
+    case 'xml':
+      return escapeMarkup(text, '&apos;');
+    case 'url':
+      return encodeURIComponent(text.split(NEWLINE_MARK).join('\n').split(TAB_MARK).join('\t'));
     default:
       return null;
   }
@@ -2021,6 +2094,7 @@ interface Ctx {
   ctl: 0 | 1 | 2;
   sawMarker: boolean;
   steps: number;
+  condDepth: number;
   window: { node: ForeachNode; from: number; to: number } | null;
 }
 const PRODUCT_FIELD_RESOLVERS: Record<string, (product: ProductData) => string> = (() => {
@@ -2573,6 +2647,34 @@ function buildBlock(frame: Frame): Node {
       return buildForeach(fam, frame.head, params, kids);
   }
 }
+function unrecognizedFunctions(text: string): string[] {
+  const found: string[] = [];
+  const visit = (t: string, depth: number): void => {
+    if (depth > 64) return;
+    for (const item of lex(t)) {
+      if ('text' in item) continue;
+      const head = item.inner.replace(/^\s+/, '');
+      const trimmed = item.inner.trim();
+      let known = true;
+      if (trimmed[0] === '#') {
+        known =
+          trimmed === '#else' ||
+          trimmed === '#comment' ||
+          /^#ifelse=/.test(head) ||
+          OPENERS.some((o) => o.re.test(head));
+      } else if (trimmed[0] === '/') {
+        known = /^\/(comment|return|space|tab)$/.test(trimmed) || CLOSERS.some((c) => c.re.test(trimmed));
+      }
+      if (!known) {
+        const name = (trimmed.match(/^[#/][^\s=,{}]*/) as RegExpMatchArray)[0];
+        if (found.indexOf(name) === -1) found.push(name);
+      }
+      visit(item.inner, depth + 1);
+    }
+  };
+  visit(stripComments(applyWhitespaceControl(text)), 0);
+  return found;
+}
 function parseFull(text: string): Compiled {
   const root: Node[] = [];
   const stack: Frame[] = [];
@@ -2818,6 +2920,7 @@ function createCtx(
     ctl: 0,
     sawMarker: false,
     steps: 0,
+    condDepth: 0,
     window: null,
   };
 }
@@ -2857,7 +2960,13 @@ function readString(str: string): Reading {
 }
 function readOperand(o: Operand, ctx: Ctx, sc: Scope): Reading {
   if (o.constant !== null) return o.pre ?? (o.pre = readString(o.constant));
-  const s = evalNodes(o.nodes, 0, ctx, sc, false);
+  ctx.condDepth += 1;
+  let s: string;
+  try {
+    s = evalNodes(o.nodes, 0, ctx, sc, false);
+  } finally {
+    ctx.condDepth -= 1;
+  }
   if (s.indexOf(MARKER_SNIPPET) !== -1) ctx.sawMarker = true;
   return readString(s);
 }
@@ -3102,7 +3211,8 @@ function evalMath(expr: Node[], ctx: Ctx, sc: Scope, numeric: boolean): string {
   const expression = evalNodes(expr, 0, ctx, sc, true);
   try {
     const value = evaluateMathExpression(expression);
-    if (Number.isFinite(value)) return String(value);
+    if (Number.isFinite(value)) return String(Number(value.toPrecision(15)));
+    return numeric ? '0' : ctx.condDepth > 0 ? '' : mathNotFiniteMarker(expression.trim());
   } catch (err: unknown) {
     const message = err && typeof (err as Error).message === 'string' ? (err as Error).message : '';
     if (!numeric && message.indexOf(UNRESOLVED_VARIABLE_ERROR_PREFIX) === 0) {
@@ -3560,10 +3670,21 @@ function planMultiTemplateDownload(
   mode: MultiDownloadMode,
 ): FilePlan {
   const timestamp = formatTimestamp(now);
+  const named = <T,>(title: string, run: () => T): T => {
+    try {
+      return run();
+    } catch (err: unknown) {
+      const message = err && typeof (err as Error).message === 'string' ? (err as Error).message : String(err);
+      throw new Error(`Template "${title}": ${message}`);
+    }
+  };
   const plans = templates
     .map((t) => ({
+      title: t.title,
       type: t.fileBreak ?? 'unset',
-      plan: planOutputFiles(t.title, t.body, t.extension, products, notes, t.fileBreak, t.mergeCondition, primaryDomain, now, globalBodiesByTitle),
+      plan: named(t.title, () =>
+        planOutputFiles(t.title, t.body, t.extension, products, notes, t.fileBreak, t.mergeCondition, primaryDomain, now, globalBodiesByTitle),
+      ),
     }))
     .filter((p) => p.plan.count > 0);
   const slots: Slot[] = [];
@@ -3614,7 +3735,7 @@ function planMultiTemplateDownload(
     zipName: `multiple-templates-${timestamp}.zip`,
     build: (index: number): ZipEntry => {
       const slot = slots[index];
-      const entry = plans[slot.plan].plan.build(slot.file);
+      const entry = named(plans[slot.plan].title, () => plans[slot.plan].plan.build(slot.file));
       return { name: uniqueName(slot.folder + slot.prefix + entry.name), content: entry.content };
     },
     sourceIdsByIndex: slots.map((s) => plans[s.plan].plan.sourceIdsByIndex[s.file] || []),
@@ -3647,6 +3768,11 @@ function registerClick(
     return { isDouble: true, next: null };
   }
   return { isDouble: false, next: { id, at: now } };
+}
+const PREVIEW_DEBOUNCE_MS = 300;
+function errorText(err: unknown): string {
+  if (err && typeof (err as Error).message === 'string' && (err as Error).message !== '') return (err as Error).message;
+  return String(err);
 }
 type SearchNode =
   | { t: 'term'; field: string | null; value: string }
@@ -3943,7 +4069,77 @@ function withMain(t: TemplateData, on: boolean): TemplateData {
 type TemplateSortMode = 'new-old' | 'old-new' | 'a-z' | 'z-a';
 type TemplateListItem =
   | { kind: 'template'; tpl: TemplateData }
-  | { kind: 'folder'; folder: TemplateFolder; list: TemplateData[] };
+  | { kind: 'folder'; folder: TemplateFolder; list: TemplateData[]; children: TemplateListItem[]; path?: string };
+function folderParents(folders: TemplateFolder[]): Map<string, string | null> {
+  const ids = new Set(folders.map((f) => f.id));
+  const raw = new Map<string, string | null>();
+  for (const f of folders) raw.set(f.id, f.parentId && ids.has(f.parentId) && f.parentId !== f.id ? f.parentId : null);
+  const out = new Map<string, string | null>();
+  for (const f of folders) {
+    const seen = new Set<string>([f.id]);
+    let cur = raw.get(f.id) ?? null;
+    let loop = false;
+    while (cur !== null) {
+      if (seen.has(cur)) {
+        loop = true;
+        break;
+      }
+      seen.add(cur);
+      cur = raw.get(cur) ?? null;
+    }
+    out.set(f.id, loop ? null : raw.get(f.id) ?? null);
+  }
+  return out;
+}
+function folderSubtreeIds(folders: TemplateFolder[], folderId: string): Set<string> {
+  const parents = folderParents(folders);
+  const out = new Set<string>([folderId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of folders) {
+      const p = parents.get(f.id);
+      if (p && out.has(p) && !out.has(f.id)) {
+        out.add(f.id);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+function folderPath(folders: TemplateFolder[], folderId: string): string {
+  const parents = folderParents(folders);
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const names: string[] = [];
+  let cur: string | null = folderId;
+  while (cur !== null && byId.has(cur)) {
+    names.unshift((byId.get(cur) as TemplateFolder).name);
+    cur = parents.get(cur) ?? null;
+  }
+  return names.join(' / ');
+}
+function foldersInTreeOrder(folders: TemplateFolder[]): { folder: TemplateFolder; depth: number }[] {
+  const parents = folderParents(folders);
+  const out: { folder: TemplateFolder; depth: number }[] = [];
+  const visit = (parentId: string | null, depth: number): void => {
+    for (const f of folders) {
+      if ((parents.get(f.id) ?? null) !== parentId) continue;
+      out.push({ folder: f, depth });
+      visit(f.id, depth + 1);
+    }
+  };
+  visit(null, 0);
+  return out;
+}
+function withoutFolderKeepingSubfolders(folders: TemplateFolder[], folderId: string): TemplateFolder[] {
+  const parent = folderParents(folders).get(folderId) ?? null;
+  return folders
+    .filter((f) => f.id !== folderId)
+    .map((f) => (f.parentId === folderId ? { ...f, parentId: parent } : f));
+}
+function canMoveFolder(folders: TemplateFolder[], folderId: string, parentId: string | null): boolean {
+  return parentId === null || !folderSubtreeIds(folders, folderId).has(parentId);
+}
 function orderTemplateList(
   templates: TemplateData[],
   folders: TemplateFolder[],
@@ -3972,11 +4168,11 @@ function orderTemplateList(
     };
     const folderItems: TemplateListItem[] = [];
     const shown = new Set<string>();
-    for (const folder of folders) {
+    for (const { folder } of foldersInTreeOrder(folders)) {
       const nameHit = folder.name.toLowerCase().includes(term);
       const list = members(folder, nameHit ? templates : matched);
       if (!nameHit && list.length === 0) continue;
-      folderItems.push({ kind: 'folder', folder, list });
+      folderItems.push({ kind: 'folder', folder, list, children: [], path: folderPath(folders, folder.id) });
       for (const t of list) shown.add(t.id);
     }
     const rest = matched.filter((t) => !shown.has(t.id) && isInMainList(t, folders));
@@ -3985,20 +4181,31 @@ function orderTemplateList(
   const byPinTime = (a: { pinnedAt?: number | null }, b: { pinnedAt?: number | null }): number =>
     (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
   const rootTemplates = matched.filter((t) => isInMainList(t, folders));
+  const parents = folderParents(folders);
+  const subfolders = (parentId: string | null): TemplateFolder[] => {
+    const kids = folders.filter((f) => (parents.get(f.id) ?? null) === parentId);
+    return [...kids.filter((f) => f.pinned === true).sort(byPinTime), ...kids.filter((f) => f.pinned !== true)];
+  };
   const folderItem = (folder: TemplateFolder): TemplateListItem => {
     const members = matched.filter((t) => isInFolder(t, folder.id));
     const pinned = members.filter((t) => t.pinned === true).sort(byPinTime);
-    return { kind: 'folder', folder, list: [...pinned, ...applySelectedSort(members.filter((t) => t.pinned !== true))] };
+    return {
+      kind: 'folder',
+      folder,
+      list: [...pinned, ...applySelectedSort(members.filter((t) => t.pinned !== true))],
+      children: subfolders(folder.id).map(folderItem),
+    };
   };
+  const topFolders = folders.filter((f) => (parents.get(f.id) ?? null) === null);
   const pinnedItems: { at: number | null | undefined; item: TemplateListItem }[] = [
     ...rootTemplates
       .filter((t) => t.pinned === true)
       .map((tpl) => ({ at: tpl.pinnedAt, item: { kind: 'template', tpl } as TemplateListItem })),
-    ...folders.filter((f) => f.pinned === true).map((f) => ({ at: f.pinnedAt, item: folderItem(f) })),
+    ...topFolders.filter((f) => f.pinned === true).map((f) => ({ at: f.pinnedAt, item: folderItem(f) })),
   ].sort((a, b) => byPinTime({ pinnedAt: a.at }, { pinnedAt: b.at }));
   return [
     ...pinnedItems.map((p) => p.item),
-    ...folders.filter((f) => f.pinned !== true).map(folderItem),
+    ...topFolders.filter((f) => f.pinned !== true).map(folderItem),
     ...asTemplates(applySelectedSort(rootTemplates.filter((t) => t.pinned !== true))),
   ];
 }
@@ -4012,6 +4219,7 @@ interface ViewState {
   order: Record<string, number>;
   templateIds: string[];
   expandedFolderIds: string[];
+  openSelection: string | null;
 }
 const VIEW_STATE_KEY = 'view_state';
 const DOWNLOAD_MODE_KEY = 'download_mode';
@@ -4052,6 +4260,7 @@ function parseViewState(raw: unknown): ViewState | null {
     order,
     templateIds: strings(data.templateIds),
     expandedFolderIds: strings(data.expandedFolderIds),
+    openSelection: typeof data.openSelection === 'string' && data.openSelection !== '' ? data.openSelection : null,
   };
 }
 function buildViewState(input: Omit<ViewState, 'v'>): ViewState {
@@ -4071,7 +4280,27 @@ function buildViewState(input: Omit<ViewState, 'v'>): ViewState {
     order: input.order,
     templateIds: input.templateIds,
     expandedFolderIds: input.expandedFolderIds,
+    openSelection: input.openSelection,
   };
+}
+const variantInStock = (v: VariantData): boolean => v.tracked === false || (v.inventoryQuantity ?? 0) > 0;
+const productHasStock = (p: ProductData): boolean => p.allVariants.some(variantInStock);
+function initialVariantPick(p: ProductData): string[] | undefined {
+  const inStock = p.allVariants.filter(variantInStock);
+  return inStock.length === p.allVariants.length ? undefined : inStock.map((v) => v.id);
+}
+type SelectAllStep = 'select-in-stock' | 'select-all' | 'unselect';
+function nextSelectAllStep(
+  page: ProductData[],
+  isSelected: (p: ProductData) => boolean,
+  pickOf: (p: ProductData) => string[] | undefined,
+): SelectAllStep {
+  if (page.some((p) => !isSelected(p))) return 'select-in-stock';
+  const narrowed = page.some((p) => {
+    const pick = pickOf(p);
+    return pick !== undefined && pick.length < p.allVariants.length;
+  });
+  return narrowed ? 'select-all' : 'unselect';
 }
 const ITALIC_UPPER_BASE = 0x1d434;
 const ITALIC_LOWER_BASE = 0x1d44e;
@@ -4259,6 +4488,12 @@ Equation:    {{ = {{x}} + 1 }}    Always start an equation with =, and always wr
                                    variable being used in an equation in its own {{ }}.
 
 Supported operators: + - * / % ^ (and parentheses).
+
+Results are shown to 15 significant digits, so tiny computer rounding errors disappear:
+{{ = 0.1 + 0.2 }} gives 0.3, {{ = 10/3 }} gives 3.33333333333333. To keep a set number of
+decimals use {{ #case=f2 }}...{{/case}} (round down) or {{ #case=r2 }}...{{/case}} (round to
+nearest); see Case in section 9. A division by zero shows an error marker (inside an {{ #if }}
+condition it counts as empty, so the condition is FALSE).
 
 Example:
   {{ x = 3 }}
@@ -4464,6 +4699,21 @@ Case -- change the capitalization of the inner content:
                 Code 39 barcode cannot carry is removed (it carries A-Z 0-9 - . $ / + % only)
      ascii      plain ASCII: accents folded, curly quotes and long dashes made plain, anything
                 else outside ASCII dropped
+   Escaping -- makes a value safe to put inside a file of that format, so a comma, quote, line
+   break or < in product data is read as text instead of breaking the file:
+     csv        CSV field: wrapped in double quotes (with inner " doubled) only when it contains a
+                comma, quote, line break or leading/trailing space; otherwise unchanged
+     csv-quoted CSV field, always wrapped in double quotes
+     tsv        tabs and line breaks inside the value become a space (TSV has no quoting)
+     json       for inside a JSON string: " \\ line breaks and tabs escaped (write the surrounding
+                quotes yourself)
+     html       & < > " ' become &amp; &lt; &gt; &quot; &#39;
+     xml        & < > " ' become &amp; &lt; &gt; &quot; &apos;
+     url        for inside a link: every character a URL treats specially is percent-encoded
+   Decimals -- for a number (text that is not a number is left unchanged):
+     fN         rounded DOWN to N decimals, always showing N decimals: f0 is floor (3.9 -> 3),
+                f2 of 12.5 is 12.50. N can come from a variable: {{ #case=f{{ d }} }}
+     rN         rounded to the nearest with N decimals (halves away from zero): r2 of 1.005 is 1.01
   !case: an unknown name shows a visible error marker listing the choices
   Ex:
   {{ #case=upper }}{{ product.title }}{{/case}}
@@ -4472,6 +4722,14 @@ Case -- change the capitalization of the inner content:
   -->  BLUE-MUG-COS
   {{ #case=kebab }}Blue Mug Name{{/case}}
   -->  blue-mug-name
+  {{ #case=csv }}Mug, Blue (12 oz){{/case}},{{ #case=csv }}MUG-1{{/case}}
+  -->  "Mug, Blue (12 oz)",MUG-1
+  {"title": "{{ #case=json }}12" Ruler{{/case}}"}
+  -->  {"title": "12\\" Ruler"}
+  https://example.com/search?q={{ #case=url }}Blue Mug & Co{{/case}}
+  -->  https://example.com/search?q=Blue%20Mug%20%26%20Co
+  {{ #case=f2 }}{{ = 10/3 }}{{/case}}
+  -->  3.33
 
 Strip -- remove one kind of character from the inner content:
   -strip (name, required): what to remove, one of
@@ -4627,6 +4885,10 @@ no closing pair, or a stray closing pair, would close the tag around it when exp
 text next to it. A global like that is replaced by an error marker, and the editors for globals
 and templates show a warning while you type.
 
+The editors also warn about an unrecognized function: a {{ #name }} or {{ /name }} tag that is not
+one of the functions in this guide (usually a typo, or a function written without its =). Such a
+tag is printed as plain text.
+
 Example: a global titled "signature" with value "Thanks for shopping with us!" -- referencing
 {{ $global:signature }} in any template outputs "Thanks for shopping with us!" wherever it's placed.
 
@@ -4696,6 +4958,8 @@ QUICK REFERENCE
 {{ #repeat=N, delineator=X }} ... {{/repeat}}
 {{ #replace=SEARCH, replacement=REPLACEMENT }} ... {{/replace}}
 {{ #case=upper/lower/title/sentence/swap/camel/pascal/snake/kebab/constant/code-39/ascii }} ... {{/case}}
+{{ #case=csv/csv-quoted/tsv/json/html/xml/url }} ... {{/case}}   (escape a value for that file format)
+{{ #case=f2 }} ... {{/case}}  {{ #case=r2 }} ... {{/case}}        (2 decimals, rounded down / to nearest)
 {{ #strip=upper/lower/number/symbol/letter/space/extra-space/newline/accent/non-ascii/html }} ... {{/strip}}
 {{ #index=N }} ... {{/index}}
 {{ #insert=N, drop=FALSE }} ... {{/insert}}
@@ -4704,7 +4968,7 @@ QUICK REFERENCE
 {{ selection.length }}  {{ selection.first.* }}  {{ selection.last.* }}
 {{ selection.curr/next/prev.type }}  {{ selection.curr/next/prev.product/variant.FIELD }}
 `;
-function Extension() {
+function useAppState() {
   const [view, setView] = useState<'main' | 'editor' | 'selection' | 'settings' | 'globals'>(
     'main',
   );
@@ -4815,6 +5079,8 @@ function Extension() {
   const [templateFolders, setTemplateFolders] = useState<TemplateFolder[]>([]);
   const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([]);
   const [folderModalId, setFolderModalId] = useState<string | null>(null);
+  const [folderModalParentId, setFolderModalParentId] = useState<string | null>(null);
+  const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [folderNameDraft, setFolderNameDraft] = useState<string>('');
   const [movingTemplateId, setMovingTemplateId] = useState<string | null>(null);
   const [pendingDeleteFolderId, setPendingDeleteFolderId] = useState<string | null>(null);
@@ -4864,6 +5130,7 @@ function Extension() {
     packaging: boolean;
   } | null>(null);
   const [downloadFailed, setDownloadFailed] = useState<boolean>(false);
+  const [downloadError, setDownloadError] = useState<string>('');
   const downloadBuildRef = useRef<number>(0);
   const pendingDownloadTouchesRef = useRef<HistoryTouch[]>([]);
   const [previewIndex, setPreviewIndex] = useState<number>(0);
@@ -4877,6 +5144,10 @@ function Extension() {
       ),
     [selectedProducts, productNotes, selectedVariantIds],
   );
+  const printableProductList = useMemo(
+    () => selectedProductList.filter((p: ProductData) => p.variants.length > 0),
+    [selectedProductList],
+  );
   const currentSelectionVariantCount = useMemo(
     () => selectedProductList.reduce((sum: number, p: ProductData) => sum + p.variants.length, 0),
     [selectedProductList],
@@ -4889,6 +5160,8 @@ function Extension() {
     () => templates.find((t: TemplateData) => t.id === pendingDeleteId) || null,
     [templates, pendingDeleteId],
   );
+  const editorUnknownFunctions = useMemo(() => unrecognizedFunctions(editorBody), [editorBody]);
+  const globalUnknownFunctions = useMemo(() => unrecognizedFunctions(globalVarBodyDraft), [globalVarBodyDraft]);
   const globalBodiesByTitle = useMemo(() => {
     const map: Record<string, string> = {};
     for (const g of globalVars) {
@@ -5317,7 +5590,7 @@ function Extension() {
           const variants: Record<string, string[]> = {};
           const notes: Record<string, string> = {};
           for (const id of kept) {
-            if (saved.variantIds[id] && saved.variantIds[id].length > 0) variants[id] = saved.variantIds[id];
+            if (saved.variantIds[id]) variants[id] = saved.variantIds[id];
             if (saved.notes[id]) notes[id] = saved.notes[id];
           }
           setSelectedVariantIds(variants);
@@ -5330,11 +5603,22 @@ function Extension() {
         setCurrentSelectionOrderIndex(saved.order);
         currentSelectionOrderCounter.current = Math.max(0, ...Object.values(saved.order));
       }
+      if (saved && saved.openSelection && (saved.openSelection === 'current' || (PUBLIC_SLOTS as string[]).includes(saved.openSelection))) {
+        pendingSelectionRef.current = saved.openSelection as SelectionSlotId;
+      }
       setViewStateLoaded(true);
       await loadSelections();
     };
     init();
   }, []);
+  const pendingSelectionRef = useRef<SelectionSlotId | null>(null);
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    const slot = pendingSelectionRef.current;
+    if (!slot) return;
+    pendingSelectionRef.current = null;
+    openSelectionView(slot);
+  }, [viewStateLoaded]);
   useEffect(() => {
     if (!viewStateLoaded) return;
     const timer = setTimeout(() => {
@@ -5347,6 +5631,7 @@ function Extension() {
         order: currentSelectionOrderIndex,
         templateIds: selectedTemplateIds,
         expandedFolderIds,
+        openSelection: view === 'selection' && selectionSlot ? selectionSlot : null,
       });
       try {
         const written = shopify.storage.set(VIEW_STATE_KEY, state);
@@ -5365,6 +5650,8 @@ function Extension() {
     currentSelectionOrderIndex,
     selectedTemplateIds,
     expandedFolderIds,
+    view,
+    selectionSlot,
   ]);
   const applySearchNow = (text: string): void => {
     if (searchTimerRef.current !== null) {
@@ -5491,6 +5778,13 @@ function Extension() {
         ...prev,
         [product.id]: nextSelectionOrderIndex(),
       }));
+      const pick = initialVariantPick(product);
+      setSelectedVariantIds((prev: Record<string, string[]>) => {
+        const next = { ...prev };
+        if (pick === undefined) delete next[product.id];
+        else next[product.id] = pick;
+        return next;
+      });
     }
     if (!checked) {
       setProductNotes((prev) => {
@@ -5521,18 +5815,16 @@ function Extension() {
     checked: boolean,
   ): void => {
     setSelectedVariantIds((prev: Record<string, string[]>) => {
-      const current =
-        prev[productId] && prev[productId].length > 0 ? prev[productId] : allVariantIds;
+      const current = prev[productId] !== undefined ? prev[productId] : allVariantIds;
       if (current.includes(variantId) === checked) return prev;
       const next = checked
         ? [...current, variantId]
         : current.filter((id: string) => id !== variantId);
-      if (next.length === 0) return prev;
       return { ...prev, [productId]: next };
     });
   };
   const bulkTargets = (mode: BulkSelectMode): ProductData[] =>
-    mode === 'shown' ? displayedProducts : displayedProducts.filter((p: ProductData) => (p.totalInventory ?? 0) > 0);
+    mode === 'shown' ? displayedProducts : displayedProducts.filter(productHasStock);
   const inStockDisplayedCount = bulkTargets('in-stock').length;
   const bulkActive = (mode: BulkSelectMode): boolean => {
     const targets = bulkTargets(mode);
@@ -5563,9 +5855,58 @@ function Extension() {
         for (const p of additions) next[p.id] = nextSelectionOrderIndex();
         return next;
       });
+      const added = list.filter((p) => !selectedProducts[p.id]);
+      if (added.length > 0) {
+        setSelectedVariantIds((prev: Record<string, string[]>) => {
+          const next = { ...prev };
+          for (const p of added) {
+            const pick = initialVariantPick(p);
+            if (pick === undefined) delete next[p.id];
+            else next[p.id] = pick;
+          }
+          return next;
+        });
+      }
+    } else {
+      const ids = new Set(list.map((p) => p.id));
+      setSelectedVariantIds((prev: Record<string, string[]>) => {
+        if (!Object.keys(prev).some((id) => ids.has(id))) return prev;
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setProductNotes((prev: Record<string, string>) => {
+        if (!Object.keys(prev).some((id) => ids.has(id))) return prev;
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
     }
   };
   const toggleBulkSelect = (mode: BulkSelectMode): void => {
+    if (mode === 'shown') {
+      const page = bulkTargets('shown');
+      const step = nextSelectAllStep(
+        page,
+        (p) => Boolean(selectedProducts[p.id]),
+        (p) => selectedVariantIds[p.id],
+      );
+      if (step === 'select-in-stock') {
+        setProductsSelected(page, true);
+        setBulkMode('shown');
+      } else if (step === 'select-all') {
+        setSelectedVariantIds((prev: Record<string, string[]>) => {
+          const next = { ...prev };
+          for (const p of page) delete next[p.id];
+          return next;
+        });
+        setBulkMode('shown');
+      } else {
+        setProductsSelected(page, false);
+        setBulkMode(null);
+      }
+      return;
+    }
     if (bulkActive(mode)) {
       setProductsSelected(bulkTargets(mode), false);
       setBulkMode(null);
@@ -5606,243 +5947,7 @@ function Extension() {
     };
     setView('editor');
   };
-  const renderInsertButtons = (prefix: string) => (
-            <s-stack direction="inline" gap="small" alignItems="center">
-              <s-button icon="plus" commandFor={`${prefix}insert-variable-menu`}>
-                Insert variable
-              </s-button>
-              <s-button icon="plus" commandFor={`${prefix}insert-special-menu`}>
-                Insert special
-              </s-button>
-            </s-stack>
-  );
-  const renderInsertMenus = (prefix: string, onInsert: (token: string) => void, withGlobals: boolean) => (
-    <>
-            <s-menu id={`${prefix}insert-variable-menu`} accessibilityLabel="Insert variable">
-              <s-text color="subdued">
-                Selected variable replaces all instances of {INSERT_PLACEHOLDER}
-              </s-text>
-              <s-section heading="Product fields">
-                {PRODUCT_FIELD_TOKENS.map((t) => (
-                  <s-button key={t.token} onClick={() => onInsert(t.token)}>
-                    {t.label}
-                  </s-button>
-                ))}
-              </s-section>
-              <s-section heading="Variant fields">
-                {VARIANT_FIELD_TOKENS.map((t) => (
-                  <s-button key={t.token} onClick={() => onInsert(t.token)}>
-                    {t.label}
-                  </s-button>
-                ))}
-              </s-section>
-              {metafieldTokens.length > 0 ? (
-                <s-section heading="Metafields">
-                  {metafieldTokens.map((t) => (
-                    <s-button key={t.token} onClick={() => onInsert(t.token)}>
-                      {t.label}
-                    </s-button>
-                  ))}
-                </s-section>
-              ) : null}
-              {withGlobals && globalVars.length > 0 ? (
-                <s-section heading="Global variables">
-                  {globalVars.map((g: GlobalVarEntry) => (
-                    <s-button key={g.id} onClick={() => onInsert(`{{ $global:${g.title} }}`)}>
-                      {g.title}
-                    </s-button>
-                  ))}
-                </s-section>
-              ) : null}
-            </s-menu>
-            <s-menu id={`${prefix}insert-special-menu`} accessibilityLabel="Insert special">
-              <s-text color="subdued">
-                Selected variable replaces all instances of {INSERT_PLACEHOLDER}
-              </s-text>
-              <s-section heading="Selection">
-                <s-button onClick={() => onInsert(FOREACH_BLOCK)}>For each loop</s-button>
-                <s-button onClick={() => onInsert(NOTES_LOOP_BLOCK)}>Notes foreach</s-button>
-                <s-button onClick={() => onInsert('{{ selection.length }}')}>
-                  Number of products selected
-                </s-button>
-                <s-button onClick={() => onInsert('{{ selection.first.product.handle }}')}>
-                  First product handle
-                </s-button>
-                <s-button onClick={() => onInsert('{{ selection.last.product.handle }}')}>
-                  Last product handle
-                </s-button>
-                <s-button onClick={() => onInsert('{{ product.length }}')}>
-                  Number of variants
-                </s-button>
-                <s-button onClick={() => onInsert(VARIANT_LOOP_BLOCK)}>
-                  Variant foreach
-                </s-button>
-                <s-button onClick={() => onInsert(TAGS_LOOP_BLOCK)}>Tags foreach</s-button>
-                <s-button onClick={() => onInsert(METAFIELDS_LOOP_BLOCK)}>
-                  Metafields foreach
-                </s-button>
-                <s-button onClick={() => onInsert('{{ selection.next.product.title }}')}>
-                  Next object's field
-                </s-button>
-                <s-button onClick={() => onInsert('{{ selection.prev.product.title }}')}>
-                  Previous object's field
-                </s-button>
-                <s-button onClick={() => onInsert('{{ selection.next.type }}')}>
-                  Next object's type
-                </s-button>
-                <s-button onClick={() => onInsert('{{ selection.prev.type }}')}>
-                  Previous object's type
-                </s-button>
-                <s-button onClick={() => onInsert('{{ selection.curr.type }}')}>
-                  Current object's type
-                </s-button>
-              </s-section>
-              <s-section heading="Variables">
-                <s-button onClick={() => onInsert(ASSIGN_TOKEN)}>Assign variable</s-button>
-                <s-button onClick={() => onInsert(ASSIGN_TOKEN_DOLLAR)}>
-                  Assign variable ($, collision-safe)
-                </s-button>
-                {VARIABLE_NAMES.map((name) => (
-                  <s-button key={name} onClick={() => onInsert(`{{ ${name} }}`)}>
-                    Variable {name}
-                  </s-button>
-                ))}
-              </s-section>
-              <s-section heading="Functions">
-                <s-button onClick={() => onInsert(WHILE_BLOCK)}>While loop</s-button>
-                <s-button onClick={() => onInsert(CHOP_BLOCK)}>Chop block</s-button>
-                <s-button onClick={() => onInsert(WRAP_BLOCK)}>Word wrap</s-button>
-                <s-button onClick={() => onInsert(REPEAT_BLOCK)}>Repeat</s-button>
-                <s-button onClick={() => onInsert(REPLACE_BLOCK)}>Replace</s-button>
-                <s-button onClick={() => onInsert(CASE_BLOCK)}>Case</s-button>
-                <s-button onClick={() => onInsert(STRIP_BLOCK)}>Strip</s-button>
-                <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
-                <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
-                <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
-                <s-button onClick={() => onInsert(IFELSE_BLOCK)}>Else if</s-button>
-                <s-button onClick={() => onInsert(COMMENT_BLOCK)}>Comment block</s-button>
-                <s-button onClick={() => onInsert(BREAK_TOKEN_BLOCK)}>Break</s-button>
-                <s-button onClick={() => onInsert(SKIP_TOKEN_BLOCK)}>Skip</s-button>
-              </s-section>
-              <s-section heading="Functional tokens">
-                <s-button onClick={() => onInsert('{{ =0 }}')}>Math equation</s-button>
-                <s-button onClick={() => onInsert(BOOLEAN_TOKEN)}>Boolean equation</s-button>
-                <s-button onClick={() => onInsert(LENGTH_TOKEN)}>String length</s-button>
-              </s-section>
-              <s-section heading="Special tokens">
-                <s-button onClick={() => onInsert(NEWLINE_TOKEN_SNIPPET)}>New line</s-button>
-                <s-button onClick={() => onInsert(SPACE_TOKEN_SNIPPET)}>Space</s-button>
-                <s-button onClick={() => onInsert(TAB_TOKEN_SNIPPET)}>Tab</s-button>
-                <s-button onClick={() => onInsert(TRIM_BEFORE_SNIPPET)}>
-                  Trim newline before a tag
-                </s-button>
-                <s-button onClick={() => onInsert(TRIM_AFTER_SNIPPET)}>
-                  Trim newline after a tag
-                </s-button>
-                <s-button onClick={() => onInsert(DATE_TOKEN)}>Date</s-button>
-                <s-button onClick={() => onInsert(TIME_TOKEN)}>Time</s-button>
-                <s-button onClick={() => onInsert(DATE_TIME_TOKEN)}>Date and time</s-button>
-                <s-button onClick={() => onInsert(WEEKDAY_DATE_TOKEN)}>
-                  Weekday, month day, year
-                </s-button>
-                <s-button onClick={() => onInsert('{{ primaryDomain }}')}>
-                  Shop primary domain
-                </s-button>
-              </s-section>
-            </s-menu>
-    </>
-  );
-  const renderProductPager = () => (
-    <s-box background="subdued" paddingBlock="small-300" paddingInline="small-200">
-      <s-stack direction="inline" gap="small-200" alignItems="center" justifyContent="end">
-        <s-button
-          icon="chevron-left"
-          accessibilityLabel="Previous page of products"
-          disabled={!productPageInfo?.hasPreviousPage}
-          onClick={handlePrevProducts}
-        />
-        <s-button
-          icon="chevron-right"
-          accessibilityLabel="Next page of products"
-          disabled={!productPageInfo?.hasNextPage}
-          onClick={handleNextProducts}
-        />
-      </s-stack>
-    </s-box>
-  );
   const rowDomId = (prefix: string, id: string): string => `${prefix}-${id.replace(/[^A-Za-z0-9]+/g, '-')}`;
-  const renderProductRow = (p: ProductData) => {
-    const allVariantIds = p.allVariants.map((v: VariantData) => v.id);
-    const checkedVariantIds =
-      selectedVariantIds[p.id] && selectedVariantIds[p.id].length > 0 ? selectedVariantIds[p.id] : allVariantIds;
-    const isSelected = Boolean(selectedProducts[p.id]);
-    const searchedValues = exactSearchValues(productSearch);
-    const url = adminProductUrl(p.id, primaryDomain);
-    const checkboxId = rowDomId('product-select', p.id);
-    return (
-      <s-table-row key={p.id} clickDelegate={checkboxId}>
-        <s-table-cell>
-          <s-grid gridTemplateColumns="auto 1fr" gap="base" alignItems="start">
-            <s-checkbox
-              id={checkboxId}
-              accessibilityLabel={`Select ${p.title}`}
-              checked={isSelected}
-              onChange={(e: any) => toggleProduct(p, e.currentTarget.checked)}
-            />
-            <s-stack gap="small-400">
-              <s-stack direction="inline" gap="small" alignItems="center">
-                {p.imageUrl ? <s-thumbnail size="small" src={p.imageUrl} alt={p.title} /> : null}
-                {url ? (
-                  <s-link href={url} onClick={(e: any) => e.stopPropagation()}>
-                    <s-text type="strong">{p.title}</s-text>
-                  </s-link>
-                ) : (
-                  <s-text type="strong">{p.title}</s-text>
-                )}
-              </s-stack>
-              <s-text color="subdued">{p.handle}</s-text>
-              {isSelected ? (
-                <s-text-field
-                  label={`Note for ${p.title}`}
-                  labelAccessibilityVisibility="exclusive"
-                  placeholder="Add a note to the selection..."
-                  value={productNotes[p.id] || ''}
-                  onInput={(e: any) => setProductNote(p.id, e.currentTarget.value)}
-                />
-              ) : null}
-              {isSelected && p.allVariants.length > 1 ? (
-                <s-stack gap="small-200">
-                  <s-text color="subdued">
-                    Variants ({checkedVariantIds.length} of {p.allVariants.length} selected)
-                  </s-text>
-                  {p.allVariants.map((v: VariantData) => (
-                    <s-box
-                      key={v.id}
-                      padding="small-400"
-                      borderRadius="base"
-                      background={variantMatchesSearch(v, searchedValues) ? 'strong' : 'transparent'}
-                    >
-                      <s-checkbox
-                        label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
-                        accessibilityLabel={`Include variant ${v.title} of ${p.title}`}
-                        checked={checkedVariantIds.includes(v.id)}
-                        onChange={() =>
-                          toggleVariantChecked(p.id, allVariantIds, v.id, !checkedVariantIds.includes(v.id))
-                        }
-                      />
-                    </s-box>
-                  ))}
-                </s-stack>
-              ) : null}
-            </s-stack>
-          </s-grid>
-        </s-table-cell>
-        <s-table-cell>
-          <s-text color="subdued">{formatQty(p.totalInventory)}</s-text>
-        </s-table-cell>
-      </s-table-row>
-    );
-  };
   const handleTemplateRowClick = (tpl: TemplateData): void => {
     const before = lastTemplateClickRef.current;
     const click = registerClick(before, tpl.id, Date.now());
@@ -6115,20 +6220,27 @@ function Extension() {
       prev.includes(folderId) ? prev.filter((id: string) => id !== folderId) : [...prev, folderId],
     );
   };
-  const openAddFolder = (): void => {
+  const openAddFolder = (parentId: string | null): void => {
     setFolderModalId(null);
+    setFolderModalParentId(parentId);
     setFolderNameDraft('');
     setFolderError(null);
   };
   const openRenameFolder = (folder: TemplateFolder): void => {
     setFolderModalId(folder.id);
+    setFolderModalParentId(folderParents(templateFolders).get(folder.id) ?? null);
     setFolderNameDraft(folder.name);
     setFolderError(null);
   };
-  const folderNameTaken = (name: string): boolean =>
-    templateFolders.some(
-      (f: TemplateFolder) => f.id !== folderModalId && f.name.trim().toLowerCase() === name.trim().toLowerCase(),
+  const folderNameTaken = (name: string): boolean => {
+    const parents = folderParents(templateFolders);
+    return templateFolders.some(
+      (f: TemplateFolder) =>
+        f.id !== folderModalId &&
+        (parents.get(f.id) ?? null) === folderModalParentId &&
+        f.name.trim().toLowerCase() === name.trim().toLowerCase(),
     );
+  };
   const saveFolderName = async (): Promise<void> => {
     const name = folderNameDraft.trim();
     if (name === '' || folderNameTaken(name)) return;
@@ -6140,9 +6252,16 @@ function Extension() {
       );
       return;
     }
-    const folder: TemplateFolder = { id: generateFolderId(), name };
+    const folder: TemplateFolder = { id: generateFolderId(), name, parentId: folderModalParentId };
     const written = await mutateFolders((current) => [...current, folder], setFolderError);
-    if (written) setExpandedFolderIds((prev: string[]) => [...prev, folder.id]);
+    if (written) {
+      const parentId = folderModalParentId;
+      setExpandedFolderIds((prev: string[]) => [
+        ...prev.filter((id: string) => id !== folder.id && id !== parentId),
+        ...(parentId ? [parentId] : []),
+        folder.id,
+      ]);
+    }
   };
   const confirmDeleteFolder = async (): Promise<void> => {
     const folderId = pendingDeleteFolderId;
@@ -6155,7 +6274,18 @@ function Extension() {
     );
     if (!nextList) return;
     setTemplates(nextList);
-    await mutateFolders((current) => current.filter((f) => f.id !== folderId), setFolderError);
+    await mutateFolders((current) => withoutFolderKeepingSubfolders(current, folderId), setFolderError);
+  };
+  const moveFolderTo = async (folderId: string, parentId: string | null): Promise<void> => {
+    setFolderError(null);
+    const written = await mutateFolders(
+      (current) =>
+        canMoveFolder(current, folderId, parentId)
+          ? current.map((f) => (f.id === folderId ? { ...f, parentId } : f))
+          : current,
+      setFolderError,
+    );
+    if (written && parentId) setExpandedFolderIds((prev: string[]) => (prev.includes(parentId) ? prev : [...prev, parentId]));
   };
   const setTemplateInFolder = async (templateId: string, folderId: string, inFolder: boolean): Promise<void> => {
     setFolderError(null);
@@ -6326,16 +6456,17 @@ function Extension() {
     selectedTemplates.length > 0 &&
     selectedTemplates.every((t) => t.fileBreak === 'selection' && !templateNeedsSelectionObjects(t.body));
   const canDownload =
-    (selectedProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
+    (printableProductList.length > 0 || noteObjects.length > 0 || emptySelectionDownloadable) &&
     selectedTemplates.length > 0;
   useEffect(() => {
     const buildId = downloadBuildRef.current + 1;
     downloadBuildRef.current = buildId;
     setDownload(null);
     setDownloadFailed(false);
+    setDownloadError('');
     if (
       selectedTemplates.length === 0 ||
-      (selectedProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
+      (printableProductList.length === 0 && noteObjects.length === 0 && !emptySelectionDownloadable)
     ) {
       setDownloadProgress(null);
       return;
@@ -6350,7 +6481,7 @@ function Extension() {
                 tpl.title,
                 tpl.body,
                 tpl.extension,
-                selectedProductList,
+                printableProductList,
                 noteObjects,
                 tpl.fileBreak,
                 tpl.mergeCondition,
@@ -6360,7 +6491,7 @@ function Extension() {
               )
             : planMultiTemplateDownload(
                 selectedTemplates,
-                selectedProductList,
+                printableProductList,
                 noteObjects,
                 primaryDomain,
                 now,
@@ -6388,7 +6519,7 @@ function Extension() {
             for (const id of ids) fileNameByObjectId.set(id, files[index].name);
           }
           const noteById = new Map<string, string>();
-          for (const p of selectedProductList) noteById.set(p.id, p.note || '');
+          for (const p of printableProductList) noteById.set(p.id, p.note || '');
           for (const n of noteObjects) noteById.set(n.id, n.note);
           pendingDownloadTouchesRef.current = Array.from(fileNameByObjectId.entries()).map(
             ([id, fileName]): HistoryTouch => ({
@@ -6427,14 +6558,15 @@ function Extension() {
           isZip: true,
         });
         setDownloadProgress(null);
-      } catch {
+      } catch (err: unknown) {
         if (downloadBuildRef.current !== buildId) return;
+        setDownloadError(errorText(err));
         setDownloadFailed(true);
         setDownloadProgress(null);
       }
     };
     prepare();
-  }, [selectedTemplates, selectedProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
+  }, [selectedTemplates, printableProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
   const downloadBuildFailed = canDownload && downloadFailed;
   const preparingDownload = downloadProgress !== null;
   const onDownloadClick = (): void => {
@@ -6447,38 +6579,54 @@ function Extension() {
   };
   const previewEmptySelectionDownloadable =
     editorFileBreak === 'selection' && !templateNeedsSelectionObjects(editorBody);
-  const preview = useMemo<{ files: ZipEntry[]; failed: boolean }>(() => {
-    if (
-      selectedProductList.length === 0 &&
-      noteObjects.length === 0 &&
-      !previewEmptySelectionDownloadable
-    ) {
-      return { files: [], failed: false };
-    }
-    try {
-      const output = buildOutputFiles(
-        editorTitle,
-        editorBody,
-        editorExtension,
-        selectedProductList,
-        noteObjects,
-        editorFileBreak,
-        editorMergeCondition,
-        primaryDomain,
-        new Date(),
-        globalBodiesByTitle,
-      );
-      return { files: output.files, failed: false };
-    } catch {
-      return { files: [], failed: true };
-    }
+  const [previewOpen, setPreviewOpen] = useState<boolean>(false);
+  const [preview, setPreview] = useState<{ files: ZipEntry[]; failed: boolean; error: string }>({
+    files: [],
+    failed: false,
+    error: '',
+  });
+  const previewFreshRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!previewOpen) return;
+    const build = (): void => {
+      if (
+        printableProductList.length === 0 &&
+        noteObjects.length === 0 &&
+        !previewEmptySelectionDownloadable
+      ) {
+        setPreview({ files: [], failed: false, error: '' });
+        return;
+      }
+      try {
+        const output = buildOutputFiles(
+          editorTitle,
+          editorBody,
+          editorExtension,
+          printableProductList,
+          noteObjects,
+          editorFileBreak,
+          editorMergeCondition,
+          primaryDomain,
+          new Date(),
+          globalBodiesByTitle,
+        );
+        setPreview({ files: output.files, failed: false, error: '' });
+      } catch (err: unknown) {
+        setPreview({ files: [], failed: true, error: errorText(err) });
+      }
+    };
+    const delay = previewFreshRef.current ? 0 : PREVIEW_DEBOUNCE_MS;
+    previewFreshRef.current = false;
+    const timer = setTimeout(build, delay);
+    return () => clearTimeout(timer);
   }, [
+    previewOpen,
     editorTitle,
     editorBody,
     editorExtension,
     editorFileBreak,
     editorMergeCondition,
-    selectedProductList,
+    printableProductList,
     noteObjects,
     primaryDomain,
     globalBodiesByTitle,
@@ -6486,9 +6634,11 @@ function Extension() {
   const previewPage =
     preview.files.length === 0 ? 0 : Math.min(previewIndex, preview.files.length - 1);
   const canPreview =
-    selectedProductList.length > 0 || noteObjects.length > 0 || previewEmptySelectionDownloadable;
+    printableProductList.length > 0 || noteObjects.length > 0 || previewEmptySelectionDownloadable;
   const openPreview = (): void => {
     setPreviewIndex(0);
+    previewFreshRef.current = true;
+    setPreviewOpen(true);
   };
   const showPreviousPreviewFile = (): void => {
     setPreviewIndex(previewPage > 0 ? previewPage - 1 : 0);
@@ -6764,7 +6914,7 @@ function Extension() {
     setSelectedVariantIds((prev: Record<string, string[]>) => {
       const next = { ...prev };
       for (const p of productsToLoad) {
-        if (p.variants.length > 0 && p.variants.length < p.allVariants.length) {
+        if (p.variants.length < p.allVariants.length) {
           next[p.id] = p.variants.map((v: VariantData) => v.id);
         } else {
           delete next[p.id];
@@ -6817,7 +6967,7 @@ function Extension() {
       for (const p of selectionDraft) {
         next[p.id] = p;
         nextNotes[p.id] = p.note || '';
-        if (p.variants.length > 0 && p.variants.length < p.allVariants.length) {
+        if (p.variants.length < p.allVariants.length) {
           nextVariantIds[p.id] = p.variants.map((v: VariantData) => v.id);
         }
       }
@@ -6843,7 +6993,7 @@ function Extension() {
       const entries: SelectionEntry[] = selectionDraft.map((p) => ({
         id: p.id,
         note: p.note || '',
-        ...(p.variants.length > 0 && p.variants.length < p.allVariants.length
+        ...(p.variants.length < p.allVariants.length
           ? { variantIds: p.variants.map((v: VariantData) => v.id) }
           : {}),
       }));
@@ -6978,6 +7128,550 @@ function Extension() {
         : noteMatchesQuery(row.note, term),
     );
   }, [selectionCombinedAll, selectionSearch]);
+  const setSelectionDraftVariant = (productId: string, variantId: string, checked: boolean): void => {
+    setSelectionDraft((prev) =>
+      prev.map((p: ProductData) => {
+        if (p.id !== productId) return p;
+        const has = p.variants.some((v: VariantData) => v.id === variantId);
+        if (has === checked) return p;
+        const ids = new Set(p.variants.map((v: VariantData) => v.id));
+        if (checked) ids.add(variantId);
+        else ids.delete(variantId);
+        return { ...p, variants: p.allVariants.filter((v: VariantData) => ids.has(v.id)) };
+      }),
+    );
+  };
+  const historyLogNotes = useMemo<SelectionEntry[]>(
+    () => historyEntries.filter((e: SelectionEntry) => isStandaloneNote(e)),
+    [historyEntries],
+  );
+  const historyNoteById = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const e of historyEntries) {
+      if (!isStandaloneNote(e)) map[e.id] = e.note;
+    }
+    return map;
+  }, [historyEntries]);
+  const historyProductsWithNotes = useMemo<ProductData[]>(
+    () => historyProducts.map((p: ProductData) => ({ ...p, note: historyNoteById[p.id] || '' })),
+    [historyProducts, historyNoteById],
+  );
+  const historyOrderIndex = useMemo<Record<string, number>>(() => {
+    const idx: Record<string, number> = {};
+    historyEntries.forEach((e: SelectionEntry, i: number) => {
+      idx[e.id] = historyEntries.length - 1 - i;
+    });
+    return idx;
+  }, [historyEntries]);
+  const historyCombinedAll = useMemo<SelectionRow[]>(
+    () => combineSelectionRows(historyProductsWithNotes, historyLogNotes, historyOrderIndex),
+    [historyProductsWithNotes, historyLogNotes, historyOrderIndex],
+  );
+  const historyRowsFiltered = useMemo<SelectionRow[]>(() => {
+    const term = historySearch.trim();
+    if (term === '') return historyCombinedAll;
+    return historyCombinedAll.filter((row: SelectionRow) =>
+      row.kind === 'product'
+        ? productMatchesQuery(row.product, term)
+        : noteMatchesQuery(row.note, term),
+    );
+  }, [historyCombinedAll, historySearch]);
+  return {
+    printableProductList,
+    view, setView, shopIdRef, primaryDomain, setPrimaryDomain, products, setProducts, productSearch,
+    setProductSearch, appliedSearch, setAppliedSearch, searchTimerRef, searchNotice, setSearchNotice,
+    productPageInfo, setProductPageInfo, productsLoading, setProductsLoading, productError, setProductError,
+    selectedProducts, setSelectedProducts, productNotes, setProductNotes, selectedVariantIds,
+    setSelectedVariantIds, currentSelectionOrderCounter, currentSelectionOrderIndex, setCurrentSelectionOrderIndex,
+    nextSelectionOrderIndex, bulkMode, setBulkMode, allLoadedProducts, setAllLoadedProducts, selectionEntries,
+    setSelectionEntries, selectionNotes, setSelectionNotes, selectionSlotOrderIndex, setSelectionSlotOrderIndex,
+    noteObjects, setNoteObjects, selectionNoteDraft, setSelectionNoteDraft, checkedSelectionProducts,
+    setCheckedSelectionProducts, checkedSelectionNotes, setCheckedSelectionNotes, noteDraftText, setNoteDraftText,
+    refreshing, setRefreshing, selectionSubtitles, setSelectionSubtitles, subtitleDraft, setSubtitleDraft,
+    subtitleBaseline, setSubtitleBaseline, selectionsError, setSelectionsError, historyEntries, setHistoryEntries,
+    historyProducts, setHistoryProducts, historyLoading, setHistoryLoading, historyError, setHistoryError,
+    historySearch, setHistorySearch, globalVars, setGlobalVars, globalVarSearch, setGlobalVarSearch,
+    globalVarError, setGlobalVarError, editingGlobalVarId, setEditingGlobalVarId, globalVarTitleDraft,
+    setGlobalVarTitleDraft, globalVarBodyDraft, setGlobalVarBodyDraft, globalVarTitleError, setGlobalVarTitleError,
+    globalVarSaving, setGlobalVarSaving, selectionSlot, setSelectionSlot, selectionDraft, setSelectionDraft,
+    selectionViewOrderIndex, setSelectionViewOrderIndex, selectionBaseline, setSelectionBaseline, selectionSearch,
+    setSelectionSearch, selectionLoading, setSelectionLoading, selectionError, setSelectionError, selectionSaving,
+    setSelectionSaving, selectionMissing, setSelectionMissing, loadedProductsRef, productRequestRef, templates,
+    setTemplates, templatesLoading, setTemplatesLoading, templateError, setTemplateError, templateSearch,
+    setTemplateSearch, templateSort, setTemplateSort, templateFolders, setTemplateFolders, expandedFolderIds,
+    setExpandedFolderIds, folderModalId, folderModalParentId, movingFolderId, setMovingFolderId, setFolderModalId,
+    folderNameDraft, setFolderNameDraft, movingTemplateId, setMovingTemplateId, pendingDeleteFolderId,
+    setPendingDeleteFolderId, folderError, setFolderError, selectedTemplateIds, setSelectedTemplateIds,
+    downloadMode, setDownloadMode, singleFileAsZip, setSingleFileAsZip, reorderMode, setReorderMode,
+    lastTemplateClickRef, templateWasSelectedRef, pendingDeleteId, setPendingDeleteId, pinError, setPinError,
+    pinningId, setPinningId, deleteError, setDeleteError, deleting, setDeleting, editingTemplate,
+    setEditingTemplate, editorTitle, setEditorTitle, editorBody, setEditorBody, editorExtension,
+    setEditorExtension, editorFileBreak, setEditorFileBreak, editorMergeCondition, setEditorMergeCondition,
+    editorTitleError, setEditorTitleError, editorFileBreakError, setEditorFileBreakError, editorError,
+    setEditorError, saving, setSaving, INSERT_PLACEHOLDER, originalEditorRef, confirmedName, setConfirmedName,
+    download, setDownload, downloadProgress, setDownloadProgress, downloadFailed, setDownloadFailed, downloadError,
+    setDownloadError, downloadBuildRef, pendingDownloadTouchesRef, previewIndex, setPreviewIndex,
+    selectedProductList, currentSelectionVariantCount, selectedTemplates, pendingDeleteTemplate,
+    editorUnknownFunctions, globalUnknownFunctions, globalBodiesByTitle, displayedProducts, readTemplatesFromShop,
+    ensureShopId, writeTemplates, mutateTemplateList, mutateFolders, mutateHistory, mutateGlobalVars,
+    rememberProducts, fetchProducts, fetchTemplates, loadSelections, viewStateLoaded, setViewStateLoaded,
+    applySearchNow, runSearch, clearSearch, handleSearchInput, handleNextProducts, handlePrevProducts,
+    refreshSelectedProductData, refreshAll, openNoteModal, appendSearchToNote, saveNoteEntry, discardNoteDraft,
+    toggleProduct, setProductNote, toggleVariantChecked, bulkTargets, inStockDisplayedCount, bulkActive,
+    setProductsSelected, toggleBulkSelect, clearProductSelection, clearTemplateSelection, openNewTemplate,
+    rowDomId, handleTemplateRowClick, openEditTemplate, insertVariable, insertIntoGlobalBody,
+    refreshTemplatesAndProducts, backToMain, openSettings, openGlobalVarsPage, backFromGlobalVars,
+    openGlobalVarModal, clearGlobalVarDraft, saveGlobalVarEntry, deleteGlobalVar, moveGlobalVar,
+    globalVarsFiltered, isNewGlobalVar, hasUnsavedChanges, confirmLeave, saveTemplate, lastFolderClickRef,
+    handleFolderClick, chooseDownloadMode, chooseSingleFileAsZip, toggleFolderOpen, openAddFolder,
+    openRenameFolder, folderNameTaken, saveFolderName, confirmDeleteFolder, moveFolderTo, setTemplateInFolder,
+    setTemplateMain, toggleFolderPin, addSelectedToFolder, removeSelectedFromFolder, copyTemplate, togglePin,
+    openDeleteModal, cancelDelete, confirmDelete, templateGroups, metafieldTokens, storageLabel,
+    emptySelectionDownloadable, canDownload, downloadBuildFailed, preparingDownload, onDownloadClick,
+    previewEmptySelectionDownloadable, previewOpen, setPreviewOpen, preview, setPreview, previewFreshRef,
+    previewPage, canPreview, openPreview, showPreviousPreviewFile, showNextPreviewFile, loadProductsByIds,
+    openSelectionView, refreshSelectionView, selectionDraftSignature, setSelectionDraftNoteContent,
+    isPublicSelection, checkedDraftProducts, checkedDraftNotes, checkedItemCount, allSelectionItemsChecked,
+    setSelectionProductChecked, setSelectionNoteChecked, toggleSelectAllInSelection, hasSelectionUnsavedChanges,
+    setSelectionDraftNote, addMainSelectionToDraft, clearCheckedFromSelectionDraft, selectionSubtitleFor,
+    selectionMenuLabel, moveSelectionRow, loadSelectionIntoCurrent, saveSelectionDraft, backFromSelection,
+    saveSelectionDraftAndLeave, selectionCombinedAll, selectionRowsFiltered, setSelectionDraftVariant,
+    historyLogNotes, historyNoteById, historyProductsWithNotes, historyOrderIndex, historyCombinedAll,
+    historyRowsFiltered
+  };
+}
+type AppState = ReturnType<typeof useAppState>;
+function makeSharedViews(s: AppState) {
+  const {
+    openAddFolder, setMovingFolderId, primaryDomain, productSearch, productPageInfo, selectedProducts,
+    productNotes, selectedVariantIds, globalVars, templateSearch, expandedFolderIds, setMovingTemplateId,
+    setPendingDeleteFolderId, selectedTemplateIds, pinningId, INSERT_PLACEHOLDER, handleNextProducts,
+    handlePrevProducts, toggleProduct, setProductNote, toggleVariantChecked, rowDomId, handleTemplateRowClick,
+    openEditTemplate, handleFolderClick, openRenameFolder, toggleFolderPin, addSelectedToFolder,
+    removeSelectedFromFolder, copyTemplate, togglePin, openDeleteModal, templateGroups, metafieldTokens
+  } = s;
+  const renderInsertButtons = (prefix: string) => (
+            <s-stack direction="inline" gap="small" alignItems="center">
+              <s-button icon="plus" commandFor={`${prefix}insert-variable-menu`}>
+                Insert variable
+              </s-button>
+              <s-button icon="plus" commandFor={`${prefix}insert-special-menu`}>
+                Insert special
+              </s-button>
+            </s-stack>
+  );
+  const renderInsertMenus = (prefix: string, onInsert: (token: string) => void, withGlobals: boolean) => (
+    <>
+            <s-menu id={`${prefix}insert-variable-menu`} accessibilityLabel="Insert variable">
+              <s-text color="subdued">
+                Selected variable replaces all instances of {INSERT_PLACEHOLDER}
+              </s-text>
+              <s-section heading="Product fields">
+                {PRODUCT_FIELD_TOKENS.map((t) => (
+                  <s-button key={t.token} onClick={() => onInsert(t.token)}>
+                    {t.label}
+                  </s-button>
+                ))}
+              </s-section>
+              <s-section heading="Variant fields">
+                {VARIANT_FIELD_TOKENS.map((t) => (
+                  <s-button key={t.token} onClick={() => onInsert(t.token)}>
+                    {t.label}
+                  </s-button>
+                ))}
+              </s-section>
+              {metafieldTokens.length > 0 ? (
+                <s-section heading="Metafields">
+                  {metafieldTokens.map((t) => (
+                    <s-button key={t.token} onClick={() => onInsert(t.token)}>
+                      {t.label}
+                    </s-button>
+                  ))}
+                </s-section>
+              ) : null}
+              {withGlobals && globalVars.length > 0 ? (
+                <s-section heading="Global variables">
+                  {globalVars.map((g: GlobalVarEntry) => (
+                    <s-button key={g.id} onClick={() => onInsert(`{{ $global:${g.title} }}`)}>
+                      {g.title}
+                    </s-button>
+                  ))}
+                </s-section>
+              ) : null}
+            </s-menu>
+            <s-menu id={`${prefix}insert-special-menu`} accessibilityLabel="Insert special">
+              <s-text color="subdued">
+                Selected variable replaces all instances of {INSERT_PLACEHOLDER}
+              </s-text>
+              <s-section heading="Selection">
+                <s-button onClick={() => onInsert(FOREACH_BLOCK)}>For each loop</s-button>
+                <s-button onClick={() => onInsert(NOTES_LOOP_BLOCK)}>Notes foreach</s-button>
+                <s-button onClick={() => onInsert('{{ selection.length }}')}>
+                  Number of products selected
+                </s-button>
+                <s-button onClick={() => onInsert('{{ selection.first.product.handle }}')}>
+                  First product handle
+                </s-button>
+                <s-button onClick={() => onInsert('{{ selection.last.product.handle }}')}>
+                  Last product handle
+                </s-button>
+                <s-button onClick={() => onInsert('{{ product.length }}')}>
+                  Number of variants
+                </s-button>
+                <s-button onClick={() => onInsert(VARIANT_LOOP_BLOCK)}>
+                  Variant foreach
+                </s-button>
+                <s-button onClick={() => onInsert(TAGS_LOOP_BLOCK)}>Tags foreach</s-button>
+                <s-button onClick={() => onInsert(METAFIELDS_LOOP_BLOCK)}>
+                  Metafields foreach
+                </s-button>
+                <s-button onClick={() => onInsert('{{ selection.next.product.title }}')}>
+                  Next object's field
+                </s-button>
+                <s-button onClick={() => onInsert('{{ selection.prev.product.title }}')}>
+                  Previous object's field
+                </s-button>
+                <s-button onClick={() => onInsert('{{ selection.next.type }}')}>
+                  Next object's type
+                </s-button>
+                <s-button onClick={() => onInsert('{{ selection.prev.type }}')}>
+                  Previous object's type
+                </s-button>
+                <s-button onClick={() => onInsert('{{ selection.curr.type }}')}>
+                  Current object's type
+                </s-button>
+              </s-section>
+              <s-section heading="Variables">
+                <s-button onClick={() => onInsert(ASSIGN_TOKEN)}>Assign variable</s-button>
+                <s-button onClick={() => onInsert(ASSIGN_TOKEN_DOLLAR)}>
+                  Assign variable ($, collision-safe)
+                </s-button>
+                {VARIABLE_NAMES.map((name) => (
+                  <s-button key={name} onClick={() => onInsert(`{{ ${name} }}`)}>
+                    Variable {name}
+                  </s-button>
+                ))}
+              </s-section>
+              <s-section heading="Functions">
+                <s-button onClick={() => onInsert(WHILE_BLOCK)}>While loop</s-button>
+                <s-button onClick={() => onInsert(CHOP_BLOCK)}>Chop block</s-button>
+                <s-button onClick={() => onInsert(WRAP_BLOCK)}>Word wrap</s-button>
+                <s-button onClick={() => onInsert(REPEAT_BLOCK)}>Repeat</s-button>
+                <s-button onClick={() => onInsert(REPLACE_BLOCK)}>Replace</s-button>
+                <s-button onClick={() => onInsert(CASE_BLOCK)}>Case</s-button>
+                <s-button onClick={() => onInsert(STRIP_BLOCK)}>Strip</s-button>
+                <s-button onClick={() => onInsert(INDEX_BLOCK)}>Index</s-button>
+                <s-button onClick={() => onInsert(INSERT_BLOCK)}>Insert block</s-button>
+                <s-button onClick={() => onInsert(IF_BLOCK)}>If block</s-button>
+                <s-button onClick={() => onInsert(IFELSE_BLOCK)}>Else if</s-button>
+                <s-button onClick={() => onInsert(COMMENT_BLOCK)}>Comment block</s-button>
+                <s-button onClick={() => onInsert(BREAK_TOKEN_BLOCK)}>Break</s-button>
+                <s-button onClick={() => onInsert(SKIP_TOKEN_BLOCK)}>Skip</s-button>
+              </s-section>
+              <s-section heading="Functional tokens">
+                <s-button onClick={() => onInsert('{{ =0 }}')}>Math equation</s-button>
+                <s-button onClick={() => onInsert(BOOLEAN_TOKEN)}>Boolean equation</s-button>
+                <s-button onClick={() => onInsert(LENGTH_TOKEN)}>String length</s-button>
+              </s-section>
+              <s-section heading="Special tokens">
+                <s-button onClick={() => onInsert(NEWLINE_TOKEN_SNIPPET)}>New line</s-button>
+                <s-button onClick={() => onInsert(SPACE_TOKEN_SNIPPET)}>Space</s-button>
+                <s-button onClick={() => onInsert(TAB_TOKEN_SNIPPET)}>Tab</s-button>
+                <s-button onClick={() => onInsert(TRIM_BEFORE_SNIPPET)}>
+                  Trim newline before a tag
+                </s-button>
+                <s-button onClick={() => onInsert(TRIM_AFTER_SNIPPET)}>
+                  Trim newline after a tag
+                </s-button>
+                <s-button onClick={() => onInsert(DATE_TOKEN)}>Date</s-button>
+                <s-button onClick={() => onInsert(TIME_TOKEN)}>Time</s-button>
+                <s-button onClick={() => onInsert(DATE_TIME_TOKEN)}>Date and time</s-button>
+                <s-button onClick={() => onInsert(WEEKDAY_DATE_TOKEN)}>
+                  Weekday, month day, year
+                </s-button>
+                <s-button onClick={() => onInsert('{{ primaryDomain }}')}>
+                  Shop primary domain
+                </s-button>
+              </s-section>
+            </s-menu>
+    </>
+  );
+  const renderProductPager = () => (
+    <s-box background="subdued" paddingBlock="small-300" paddingInline="small-200">
+      <s-stack direction="inline" gap="small-200" alignItems="center" justifyContent="end">
+        <s-button
+          icon="chevron-left"
+          accessibilityLabel="Previous page of products"
+          disabled={!productPageInfo?.hasPreviousPage}
+          onClick={handlePrevProducts}
+        />
+        <s-button
+          icon="chevron-right"
+          accessibilityLabel="Next page of products"
+          disabled={!productPageInfo?.hasNextPage}
+          onClick={handleNextProducts}
+        />
+      </s-stack>
+    </s-box>
+  );
+  const renderProductRow = (p: ProductData) => {
+    const allVariantIds = p.allVariants.map((v: VariantData) => v.id);
+    const checkedVariantIds = selectedVariantIds[p.id] !== undefined ? selectedVariantIds[p.id] : allVariantIds;
+    const isSelected = Boolean(selectedProducts[p.id]);
+    const searchedValues = exactSearchValues(productSearch);
+    const url = adminProductUrl(p.id, primaryDomain);
+    const checkboxId = rowDomId('product-select', p.id);
+    return (
+      <s-table-row key={p.id} clickDelegate={checkboxId}>
+        <s-table-cell>
+          <s-grid gridTemplateColumns="auto 1fr" gap="base" alignItems="start">
+            <s-checkbox
+              id={checkboxId}
+              accessibilityLabel={`Select ${p.title}`}
+              checked={isSelected}
+              onChange={(e: any) => toggleProduct(p, e.currentTarget.checked)}
+            />
+            <s-stack gap="small-400">
+              <s-stack direction="inline" gap="small" alignItems="center">
+                {p.imageUrl ? <s-thumbnail size="small" src={p.imageUrl} alt={p.title} /> : null}
+                {url ? (
+                  <s-link href={url} onClick={(e: any) => e.stopPropagation()}>
+                    <s-text type="strong">{p.title}</s-text>
+                  </s-link>
+                ) : (
+                  <s-text type="strong">{p.title}</s-text>
+                )}
+              </s-stack>
+              <s-text color="subdued">{p.handle}</s-text>
+              {isSelected ? (
+                <s-text-field
+                  label={`Note for ${p.title}`}
+                  labelAccessibilityVisibility="exclusive"
+                  placeholder="Add a note to the selection..."
+                  value={productNotes[p.id] || ''}
+                  onInput={(e: any) => setProductNote(p.id, e.currentTarget.value)}
+                />
+              ) : null}
+              {isSelected && p.allVariants.length > 1 ? (
+                <s-stack gap="small-200">
+                  <s-text color="subdued">
+                    Variants ({checkedVariantIds.length} of {p.allVariants.length} selected)
+                  </s-text>
+                  {p.allVariants.map((v: VariantData) => (
+                    <s-box
+                      key={v.id}
+                      padding="small-400"
+                      borderRadius="base"
+                      background={variantMatchesSearch(v, searchedValues) ? 'strong' : 'transparent'}
+                    >
+                      <s-checkbox
+                        label={`${v.title} · ${formatQty(v.inventoryQuantity)}`}
+                        accessibilityLabel={`Include variant ${v.title} of ${p.title}`}
+                        checked={checkedVariantIds.includes(v.id)}
+                        onChange={() =>
+                          toggleVariantChecked(p.id, allVariantIds, v.id, !checkedVariantIds.includes(v.id))
+                        }
+                      />
+                    </s-box>
+                  ))}
+                </s-stack>
+              ) : null}
+            </s-stack>
+          </s-grid>
+        </s-table-cell>
+        <s-table-cell>
+          <s-text color="subdued">{formatQty(p.totalInventory)}</s-text>
+        </s-table-cell>
+      </s-table-row>
+    );
+  };
+  const withFolderLines = (depth: number, content: any) => {
+    let wrapped = content;
+    for (let level = 0; level < depth; level++) {
+      wrapped = (
+        <s-box borderWidth="none none none base" borderStyle="solid" borderColor="strong" paddingInlineStart="base">
+          {wrapped}
+        </s-box>
+      );
+    }
+    return wrapped;
+  };
+  const renderTemplateRow = (tpl: TemplateData, depth: number, scope: string) => {
+    const isSelected = selectedTemplateIds.includes(tpl.id);
+    const selectId = rowDomId(`template-select-${scope}`, tpl.id);
+    const menuId = `tpl-menu-${rowDomId(scope, tpl.id)}`;
+    return (
+                    <s-table-row key={`${scope}-${tpl.id}`} clickDelegate={selectId}>
+                      <s-table-cell>
+                        {withFolderLines(
+                          depth,
+                          <s-clickable id={selectId} onClick={() => handleTemplateRowClick(tpl)}>
+                            <s-stack direction="inline" gap="small" alignItems="center">
+                              <s-text type={isSelected ? 'strong' : undefined}>
+                                {isSelected ? '✓ ' : ''}
+                                {tpl.title || 'Untitled'}
+                              </s-text>
+                              <s-text color="subdued">.{sanitizeExtension(tpl.extension)}</s-text>
+                            </s-stack>
+                          </s-clickable>,
+                        )}
+                      </s-table-cell>
+                      <s-table-cell>
+                        <s-button
+                          icon="menu-horizontal"
+                          variant={tpl.pinned ? 'primary' : undefined}
+                          loading={pinningId === tpl.id}
+                          accessibilityLabel={`Actions for ${tpl.title}${tpl.pinned ? ' (pinned)' : ''}`}
+                          commandFor={menuId}
+                        />
+                        <s-menu id={menuId} accessibilityLabel="Template actions">
+                          <s-button icon="edit" onClick={() => openEditTemplate(tpl)}>
+                            Edit template
+                          </s-button>
+                          <s-button icon="duplicate" onClick={() => copyTemplate(tpl)}>
+                            Copy template
+                          </s-button>
+                          <s-button
+                            icon="folder"
+                            commandFor="move-template-modal"
+                            command="--show"
+                            onClick={() => setMovingTemplateId(tpl.id)}
+                          >
+                            Manage
+                          </s-button>
+                          <s-button
+                            icon={tpl.pinned ? 'pin-remove' : 'pin'}
+                            onClick={() => togglePin(tpl)}
+                          >
+                            {tpl.pinned ? 'Unpin template' : 'Pin template'}
+                          </s-button>
+                          <s-button
+                            icon="delete"
+                            tone="critical"
+                            commandFor="delete-template-modal"
+                            onClick={() => openDeleteModal(tpl.id)}
+                          >
+                            Delete template
+                          </s-button>
+                        </s-menu>
+                      </s-table-cell>
+                    </s-table-row>
+    );
+  };
+  const renderFolderRow = (folder: TemplateFolder, open: boolean, depth: number, path?: string) => {
+    const toggleId = rowDomId('folder-toggle', folder.id);
+    return (
+                    <s-table-row key={`folder-${folder.id}`} clickDelegate={toggleId}>
+                      <s-table-cell>
+                        {withFolderLines(
+                          depth,
+                          <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
+                            <s-stack direction="inline" gap="small" alignItems="center">
+                              <s-heading>{open ? '▼' : '▶'}</s-heading>
+                              <s-heading>{path || folder.name}</s-heading>
+                            </s-stack>
+                          </s-clickable>,
+                        )}
+                      </s-table-cell>
+                      <s-table-cell>
+                        <s-button
+                          icon="menu-horizontal"
+                          variant={folder.pinned ? 'primary' : undefined}
+                          accessibilityLabel={`Actions for folder ${folder.name}${folder.pinned ? ' (pinned)' : ''}`}
+                          commandFor={`folder-menu-${folder.id}`}
+                        />
+                        <s-menu id={`folder-menu-${folder.id}`} accessibilityLabel="Folder actions">
+                          <s-button
+                            icon={folder.pinned ? 'pin-remove' : 'pin'}
+                            onClick={() => toggleFolderPin(folder)}
+                          >
+                            {folder.pinned ? 'Unpin folder' : 'Pin folder'}
+                          </s-button>
+                          <s-button
+                            disabled={selectedTemplateIds.length === 0}
+                            onClick={() => addSelectedToFolder(folder.id)}
+                          >
+                            Add selected to folder
+                          </s-button>
+                          <s-button
+                            disabled={selectedTemplateIds.length === 0}
+                            onClick={() => removeSelectedFromFolder(folder.id)}
+                          >
+                            Remove selected from folder
+                          </s-button>
+                          <s-button
+                            commandFor="folder-name-modal"
+                            command="--show"
+                            onClick={() => openAddFolder(folder.id)}
+                          >
+                            Add subfolder
+                          </s-button>
+                          <s-button
+                            commandFor="move-folder-modal"
+                            command="--show"
+                            onClick={() => setMovingFolderId(folder.id)}
+                          >
+                            Move folder
+                          </s-button>
+                          <s-button
+                            commandFor="folder-name-modal"
+                            command="--show"
+                            onClick={() => openRenameFolder(folder)}
+                          >
+                            Rename folder
+                          </s-button>
+                          <s-button
+                            tone="critical"
+                            commandFor="delete-folder-modal"
+                            command="--show"
+                            onClick={() => setPendingDeleteFolderId(folder.id)}
+                          >
+                            Delete folder
+                          </s-button>
+                        </s-menu>
+                      </s-table-cell>
+                    </s-table-row>
+    );
+  };
+  const renderTemplateRows = (): { rows: any[]; signature: string } => {
+    const rows: any[] = [];
+    const ids: string[] = [];
+    const searching = templateSearch.trim() !== '';
+    const addFolder = (item: TemplateListItem, depth: number): void => {
+      if (item.kind !== 'folder') return;
+      const open = searching || expandedFolderIds.includes(item.folder.id);
+      rows.push(renderFolderRow(item.folder, open, depth, item.path));
+      ids.push(`folder-${item.folder.id}-${depth}-${open ? 'open' : 'closed'}`);
+      if (!open) return;
+      for (const child of item.children) addFolder(child, depth + 1);
+      for (const tpl of item.list) {
+        rows.push(renderTemplateRow(tpl, depth + 1, item.folder.id));
+        ids.push(`${item.folder.id}-${tpl.id}`);
+      }
+    };
+    for (const item of templateGroups.items) {
+      if (item.kind === 'template') {
+        rows.push(renderTemplateRow(item.tpl, 0, 'main'));
+        ids.push(`main-${item.tpl.id}`);
+        continue;
+      }
+      addFolder(item, 0);
+    }
+    return { rows, signature: ids.join('|') };
+  };
+  return { renderInsertButtons, renderInsertMenus, renderProductPager, renderProductRow, withFolderLines, renderTemplateRow, renderFolderRow, renderTemplateRows };
+}
+type SharedViews = ReturnType<typeof makeSharedViews>;
+function makeEditorView(s: AppState, shared: SharedViews) {
+  const {
+    deleteError, deleting, editingTemplate, editorTitle, setEditorTitle, editorBody, setEditorBody,
+    editorExtension, setEditorExtension, editorFileBreak, setEditorFileBreak, editorMergeCondition,
+    setEditorMergeCondition, editorTitleError, editorFileBreakError, setEditorFileBreakError, editorError, saving,
+    pendingDeleteTemplate, editorUnknownFunctions, insertVariable, backToMain, hasUnsavedChanges, confirmLeave,
+    saveTemplate, openDeleteModal, cancelDelete, confirmDelete, setPreviewOpen, preview, previewPage, canPreview,
+    openPreview, showPreviousPreviewFile, showNextPreviewFile
+  } = s;
+  const { renderInsertButtons, renderInsertMenus } = shared;
   const renderEditorView = () => (
     <s-page heading={editingTemplate ? 'Edit template' : 'New template'}>
       <s-stack slot="header-actions" direction="inline" gap="base" justifyContent="space-between">
@@ -7069,6 +7763,13 @@ function Extension() {
             autocomplete="off"
             onInput={(e: any) => setEditorBody(e.currentTarget.value)}
           />
+          {editorUnknownFunctions.length > 0 ? (
+            <s-banner tone="warning" heading="Unrecognized function">
+              <s-text>
+                {`Not a function this app knows: ${editorUnknownFunctions.join(', ')}. It will be printed as plain text. Check the spelling against the Syntax Guide; a function with options needs "=", for example #if=CONDITION.`}
+              </s-text>
+            </s-banner>
+          ) : null}
           {bracesBalanced(stripComments(editorBody)) ? null : (
             <s-banner tone="warning" heading="Unbalanced double curly braces">
               <s-text>
@@ -7108,12 +7809,13 @@ function Extension() {
         </s-button>
       </s-stack>
 
-      <s-modal id="preview-modal" heading="Preview" size="large">
+      <s-modal id="preview-modal" heading="Preview" size="large" onHide={() => setPreviewOpen(false)}>
         <s-stack gap="base">
           {preview.failed ? (
             <s-banner tone="critical" heading="Could not build preview">
               <s-text>
                 The preview could not be generated from this template and the selected products.
+                {preview.error ? ` Reason: ${preview.error}` : ''}
               </s-text>
             </s-banner>
           ) : preview.files.length === 0 ? (
@@ -7228,20 +7930,19 @@ function Extension() {
       </s-modal>
     </s-page>
   );
-  const setSelectionDraftVariant = (productId: string, variantId: string, checked: boolean): void => {
-    setSelectionDraft((prev) =>
-      prev.map((p: ProductData) => {
-        if (p.id !== productId) return p;
-        const has = p.variants.some((v: VariantData) => v.id === variantId);
-        if (has === checked) return p;
-        const ids = new Set(p.variants.map((v: VariantData) => v.id));
-        if (checked) ids.add(variantId);
-        else ids.delete(variantId);
-        if (ids.size === 0) return p;
-        return { ...p, variants: p.allVariants.filter((v: VariantData) => ids.has(v.id)) };
-      }),
-    );
-  };
+  return { renderEditorView };
+}
+function makeSelectionView(s: AppState, shared: SharedViews) {
+  const {
+    primaryDomain, noteObjects, selectionNoteDraft, checkedSelectionProducts, checkedSelectionNotes, subtitleDraft,
+    setSubtitleDraft, selectionSlot, selectionDraft, selectionSearch, setSelectionSearch, selectionLoading,
+    selectionError, selectionSaving, selectionMissing, reorderMode, setReorderMode, selectedProductList,
+    refreshSelectionView, setSelectionDraftNoteContent, isPublicSelection, checkedItemCount,
+    allSelectionItemsChecked, setSelectionProductChecked, setSelectionNoteChecked, toggleSelectAllInSelection,
+    hasSelectionUnsavedChanges, setSelectionDraftNote, addMainSelectionToDraft, clearCheckedFromSelectionDraft,
+    moveSelectionRow, loadSelectionIntoCurrent, saveSelectionDraft, backFromSelection, saveSelectionDraftAndLeave,
+    selectionCombinedAll, selectionRowsFiltered, setSelectionDraftVariant
+  } = s;
   const renderSelectionView = () => (
     <s-page heading={selectionSlotLabel(selectionSlot!)} inlineSize="large">
       <s-stack slot="header-actions" direction="inline" gap="base">
@@ -7286,11 +7987,10 @@ function Extension() {
           Save
         </s-button>
         <s-button
-          variant={reorderMode ? 'primary' : undefined}
-          accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
-          onClick={() => setReorderMode((on: boolean) => !on)}
+          onClick={toggleSelectAllInSelection}
+          disabled={selectionDraft.length + selectionNoteDraft.length === 0}
         >
-          Reorder
+          {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
         </s-button>
       </s-stack>
 
@@ -7338,10 +8038,11 @@ function Extension() {
             />
             <s-stack direction="inline" gap="small" alignItems="center">
               <s-button
-                onClick={toggleSelectAllInSelection}
-                disabled={selectionDraft.length + selectionNoteDraft.length === 0}
+                variant={reorderMode ? 'primary' : undefined}
+                accessibilityLabel={reorderMode ? 'Hide reorder arrows' : 'Show reorder arrows'}
+                onClick={() => setReorderMode((on: boolean) => !on)}
               >
-                {allSelectionItemsChecked ? 'Deselect All' : 'Select All'}
+                Reorder
               </s-button>
               <s-text color="subdued">{checkedItemCount} selected</s-text>
             </s-stack>
@@ -7531,159 +8232,24 @@ function Extension() {
       </s-modal>
     </s-page>
   );
-  const withFolderLines = (depth: number, content: any) => {
-    let wrapped = content;
-    for (let level = 0; level < depth; level++) {
-      wrapped = (
-        <s-box borderWidth="none none none base" borderStyle="solid" borderColor="strong" paddingInlineStart="base">
-          {wrapped}
-        </s-box>
-      );
-    }
-    return wrapped;
-  };
-  const renderTemplateRow = (tpl: TemplateData, depth: number, scope: string) => {
-    const isSelected = selectedTemplateIds.includes(tpl.id);
-    const selectId = rowDomId(`template-select-${scope}`, tpl.id);
-    const menuId = `tpl-menu-${rowDomId(scope, tpl.id)}`;
-    return (
-                    <s-table-row key={`${scope}-${tpl.id}`} clickDelegate={selectId}>
-                      <s-table-cell>
-                        {withFolderLines(
-                          depth,
-                          <s-clickable id={selectId} onClick={() => handleTemplateRowClick(tpl)}>
-                            <s-stack direction="inline" gap="small" alignItems="center">
-                              <s-text type={isSelected ? 'strong' : undefined}>
-                                {isSelected ? '✓ ' : ''}
-                                {tpl.title || 'Untitled'}
-                              </s-text>
-                              <s-text color="subdued">.{sanitizeExtension(tpl.extension)}</s-text>
-                            </s-stack>
-                          </s-clickable>,
-                        )}
-                      </s-table-cell>
-                      <s-table-cell>
-                        <s-button
-                          icon="menu-horizontal"
-                          variant={tpl.pinned ? 'primary' : undefined}
-                          loading={pinningId === tpl.id}
-                          accessibilityLabel={`Actions for ${tpl.title}${tpl.pinned ? ' (pinned)' : ''}`}
-                          commandFor={menuId}
-                        />
-                        <s-menu id={menuId} accessibilityLabel="Template actions">
-                          <s-button icon="edit" onClick={() => openEditTemplate(tpl)}>
-                            Edit template
-                          </s-button>
-                          <s-button icon="duplicate" onClick={() => copyTemplate(tpl)}>
-                            Copy template
-                          </s-button>
-                          <s-button
-                            icon="folder"
-                            commandFor="move-template-modal"
-                            command="--show"
-                            onClick={() => setMovingTemplateId(tpl.id)}
-                          >
-                            Manage
-                          </s-button>
-                          <s-button
-                            icon={tpl.pinned ? 'pin-remove' : 'pin'}
-                            onClick={() => togglePin(tpl)}
-                          >
-                            {tpl.pinned ? 'Unpin template' : 'Pin template'}
-                          </s-button>
-                          <s-button
-                            icon="delete"
-                            tone="critical"
-                            commandFor="delete-template-modal"
-                            onClick={() => openDeleteModal(tpl.id)}
-                          >
-                            Delete template
-                          </s-button>
-                        </s-menu>
-                      </s-table-cell>
-                    </s-table-row>
-    );
-  };
-  const renderFolderRow = (folder: TemplateFolder, open: boolean) => {
-    const toggleId = rowDomId('folder-toggle', folder.id);
-    return (
-                    <s-table-row key={`folder-${folder.id}`} clickDelegate={toggleId}>
-                      <s-table-cell>
-                        <s-clickable id={toggleId} onClick={() => handleFolderClick(folder.id)}>
-                          <s-stack direction="inline" gap="small" alignItems="center">
-                            <s-heading>{open ? '▼' : '▶'}</s-heading>
-                            <s-heading>{folder.name}</s-heading>
-                          </s-stack>
-                        </s-clickable>
-                      </s-table-cell>
-                      <s-table-cell>
-                        <s-button
-                          icon="menu-horizontal"
-                          variant={folder.pinned ? 'primary' : undefined}
-                          accessibilityLabel={`Actions for folder ${folder.name}${folder.pinned ? ' (pinned)' : ''}`}
-                          commandFor={`folder-menu-${folder.id}`}
-                        />
-                        <s-menu id={`folder-menu-${folder.id}`} accessibilityLabel="Folder actions">
-                          <s-button
-                            icon={folder.pinned ? 'pin-remove' : 'pin'}
-                            onClick={() => toggleFolderPin(folder)}
-                          >
-                            {folder.pinned ? 'Unpin folder' : 'Pin folder'}
-                          </s-button>
-                          <s-button
-                            disabled={selectedTemplateIds.length === 0}
-                            onClick={() => addSelectedToFolder(folder.id)}
-                          >
-                            Add selected to folder
-                          </s-button>
-                          <s-button
-                            disabled={selectedTemplateIds.length === 0}
-                            onClick={() => removeSelectedFromFolder(folder.id)}
-                          >
-                            Remove selected from folder
-                          </s-button>
-                          <s-button
-                            commandFor="folder-name-modal"
-                            command="--show"
-                            onClick={() => openRenameFolder(folder)}
-                          >
-                            Rename folder
-                          </s-button>
-                          <s-button
-                            tone="critical"
-                            commandFor="delete-folder-modal"
-                            command="--show"
-                            onClick={() => setPendingDeleteFolderId(folder.id)}
-                          >
-                            Delete folder
-                          </s-button>
-                        </s-menu>
-                      </s-table-cell>
-                    </s-table-row>
-    );
-  };
-  const renderTemplateRows = (): { rows: any[]; signature: string } => {
-    const rows: any[] = [];
-    const ids: string[] = [];
-    const searching = templateSearch.trim() !== '';
-    for (const item of templateGroups.items) {
-      if (item.kind === 'template') {
-        rows.push(renderTemplateRow(item.tpl, 0, 'main'));
-        ids.push(`main-${item.tpl.id}`);
-        continue;
-      }
-      const open = searching || expandedFolderIds.includes(item.folder.id);
-      rows.push(renderFolderRow(item.folder, open));
-      ids.push(`folder-${item.folder.id}-${open ? 'open' : 'closed'}`);
-      if (open) {
-        for (const tpl of item.list) {
-          rows.push(renderTemplateRow(tpl, 1, item.folder.id));
-          ids.push(`${item.folder.id}-${tpl.id}`);
-        }
-      }
-    }
-    return { rows, signature: ids.join('|') };
-  };
+  return { renderSelectionView };
+}
+function makeMainView(s: AppState, shared: SharedViews) {
+  const {
+    folderModalParentId, movingFolderId, moveFolderTo, productSearch, appliedSearch, searchNotice, productsLoading,
+    productError, noteObjects, noteDraftText, setNoteDraftText, refreshing, selectionsError, templates,
+    templatesLoading, templateError, templateSearch, setTemplateSearch, templateSort, setTemplateSort,
+    templateFolders, folderModalId, folderNameDraft, setFolderNameDraft, movingTemplateId, pendingDeleteFolderId,
+    folderError, setFolderError, pinError, deleteError, deleting, confirmedName, download, downloadProgress,
+    downloadError, currentSelectionVariantCount, selectedTemplates, pendingDeleteTemplate, displayedProducts,
+    runSearch, clearSearch, handleSearchInput, refreshAll, openNoteModal, appendSearchToNote, saveNoteEntry,
+    discardNoteDraft, inStockDisplayedCount, bulkActive, toggleBulkSelect, clearProductSelection,
+    clearTemplateSelection, openNewTemplate, openSettings, openAddFolder, folderNameTaken, saveFolderName,
+    confirmDeleteFolder, setTemplateInFolder, setTemplateMain, cancelDelete, confirmDelete, templateGroups,
+    storageLabel, canDownload, downloadBuildFailed, preparingDownload, onDownloadClick, openSelectionView,
+    selectionMenuLabel
+  } = s;
+  const { renderTemplateRows, renderProductPager, renderProductRow } = shared;
   const renderMainView = () => {
     const templateTable = renderTemplateRows();
     return (
@@ -7736,12 +8302,14 @@ function Extension() {
       {downloadBuildFailed ? (
         <s-banner tone="critical" heading="Could not generate files">
           <s-text>
-            The file could not be generated from the selected products and template. Try a different
-            selection or template.
+            The file could not be generated from the selected products and template.
+            {downloadError ? ` Reason: ${downloadError}` : ' Try a different selection or template.'}
           </s-text>
         </s-banner>
       ) : null}
 
+      
+      <s-box paddingBlockStart="small" />
       <s-grid gridTemplateColumns="2fr 1fr" gap="base">
         <s-section padding="none">
           <s-box padding="base">
@@ -7889,7 +8457,7 @@ function Extension() {
                   </s-button>
                   <s-menu id="template-add-menu" accessibilityLabel="Add">
                     <s-button onClick={openNewTemplate}>Add template</s-button>
-                    <s-button commandFor="folder-name-modal" command="--show" onClick={openAddFolder}>
+                    <s-button commandFor="folder-name-modal" command="--show" onClick={() => openAddFolder(null)}>
                       Add folder
                     </s-button>
                   </s-menu>
@@ -7997,14 +8565,20 @@ function Extension() {
         </s-section>
       </s-grid>
 
-      <s-modal id="folder-name-modal" heading={folderModalId ? 'Rename folder' : 'New folder'}>
+      <s-modal
+        id="folder-name-modal"
+        heading={folderModalId ? 'Rename folder' : folderModalParentId ? 'New subfolder' : 'New folder'}
+      >
         <s-stack gap="small">
+          {!folderModalId && folderModalParentId ? (
+            <s-text color="subdued">{`Inside "${folderPath(templateFolders, folderModalParentId)}"`}</s-text>
+          ) : null}
           <s-text-field
             label="Folder name"
             value={folderNameDraft}
             error={
               folderNameDraft.trim() !== '' && folderNameTaken(folderNameDraft)
-                ? 'A folder with that name already exists'
+                ? 'A folder with that name already exists here'
                 : undefined
             }
             onInput={(e: any) => setFolderNameDraft(e.currentTarget.value)}
@@ -8051,12 +8625,12 @@ function Extension() {
                 {templateFolders.length === 0 ? (
                   <s-text color="subdued">No folders yet. Use Add &gt; Add folder to create one.</s-text>
                 ) : (
-                  templateFolders.map((folder: TemplateFolder) => {
+                  foldersInTreeOrder(templateFolders).map(({ folder }) => {
                     const inFolder = managed ? isInFolder(managed, folder.id) : false;
                     return (
                       <s-checkbox
                         key={folder.id}
-                        label={folder.name}
+                        label={folderPath(templateFolders, folder.id)}
                         checked={inFolder}
                         onChange={(e: any) => {
                           const want = Boolean(e.currentTarget.checked);
@@ -8076,9 +8650,46 @@ function Extension() {
         </s-button>
       </s-modal>
 
+      <s-modal id="move-folder-modal" heading="Move folder">
+        <s-stack gap="small">
+          <s-text color="subdued">
+            {movingFolderId
+              ? `Choose where "${folderPath(templateFolders, movingFolderId)}" goes. Everything inside it moves with it.`
+              : ''}
+          </s-text>
+          {(() => {
+            if (!movingFolderId) return null;
+            const parentNow = folderParents(templateFolders).get(movingFolderId) ?? null;
+            const below = folderSubtreeIds(templateFolders, movingFolderId);
+            const choose = (parentId: string | null) => (e: any) => {
+              if (!Boolean(e.currentTarget.checked) || parentId === parentNow) return;
+              moveFolderTo(movingFolderId, parentId);
+            };
+            return (
+              <s-stack gap="small">
+                <s-checkbox label="Top level" checked={parentNow === null} onChange={choose(null)} />
+                {foldersInTreeOrder(templateFolders)
+                  .filter(({ folder }) => !below.has(folder.id))
+                  .map(({ folder }) => (
+                    <s-checkbox
+                      key={folder.id}
+                      label={folderPath(templateFolders, folder.id)}
+                      checked={parentNow === folder.id}
+                      onChange={choose(folder.id)}
+                    />
+                  ))}
+              </s-stack>
+            );
+          })()}
+        </s-stack>
+        <s-button slot="primary-action" variant="primary" commandFor="move-folder-modal" command="--hide">
+          Done
+        </s-button>
+      </s-modal>
+
       <s-modal id="delete-folder-modal" heading="Delete folder?">
         <s-text>
-          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates move back to the main list; none are deleted.`}
+          {`Delete "${templateFolders.find((f) => f.id === pendingDeleteFolderId)?.name || ''}"? Its templates leave the folder (back to the main list if it was their only folder) and its subfolders move up a level; no template is deleted.`}
         </s-text>
         <s-button
           slot="primary-action"
@@ -8179,41 +8790,14 @@ function Extension() {
     </s-page>
     );
   };
-  const historyLogNotes = useMemo<SelectionEntry[]>(
-    () => historyEntries.filter((e: SelectionEntry) => isStandaloneNote(e)),
-    [historyEntries],
-  );
-  const historyNoteById = useMemo<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    for (const e of historyEntries) {
-      if (!isStandaloneNote(e)) map[e.id] = e.note;
-    }
-    return map;
-  }, [historyEntries]);
-  const historyProductsWithNotes = useMemo<ProductData[]>(
-    () => historyProducts.map((p: ProductData) => ({ ...p, note: historyNoteById[p.id] || '' })),
-    [historyProducts, historyNoteById],
-  );
-  const historyOrderIndex = useMemo<Record<string, number>>(() => {
-    const idx: Record<string, number> = {};
-    historyEntries.forEach((e: SelectionEntry, i: number) => {
-      idx[e.id] = historyEntries.length - 1 - i;
-    });
-    return idx;
-  }, [historyEntries]);
-  const historyCombinedAll = useMemo<SelectionRow[]>(
-    () => combineSelectionRows(historyProductsWithNotes, historyLogNotes, historyOrderIndex),
-    [historyProductsWithNotes, historyLogNotes, historyOrderIndex],
-  );
-  const historyRowsFiltered = useMemo<SelectionRow[]>(() => {
-    const term = historySearch.trim();
-    if (term === '') return historyCombinedAll;
-    return historyCombinedAll.filter((row: SelectionRow) =>
-      row.kind === 'product'
-        ? productMatchesQuery(row.product, term)
-        : noteMatchesQuery(row.note, term),
-    );
-  }, [historyCombinedAll, historySearch]);
+  return { renderMainView };
+}
+function makeSettingsView(s: AppState, shared: SharedViews) {
+  const {
+    primaryDomain, historyLoading, historyError, historySearch, setHistorySearch, downloadMode, singleFileAsZip,
+    backToMain, openGlobalVarsPage, chooseDownloadMode, chooseSingleFileAsZip, historyCombinedAll,
+    historyRowsFiltered
+  } = s;
   const renderSettingsView = () => (
     <s-page heading="Settings">
       <s-button slot="header-actions" icon="arrow-left" onClick={backToMain}>
@@ -8389,6 +8973,16 @@ function Extension() {
       </s-modal>
     </s-page>
   );
+  return { renderSettingsView };
+}
+function makeGlobalsView(s: AppState, shared: SharedViews) {
+  const {
+    globalVars, globalVarSearch, setGlobalVarSearch, globalVarError, globalVarTitleDraft, setGlobalVarTitleDraft,
+    globalVarBodyDraft, setGlobalVarBodyDraft, globalVarTitleError, globalVarSaving, globalUnknownFunctions,
+    insertIntoGlobalBody, backFromGlobalVars, openGlobalVarModal, clearGlobalVarDraft, saveGlobalVarEntry,
+    deleteGlobalVar, moveGlobalVar, globalVarsFiltered, isNewGlobalVar
+  } = s;
+  const { renderInsertButtons, renderInsertMenus } = shared;
   const renderGlobalVarsView = () => (
     <s-page heading="Global Vars">
       <s-button slot="header-actions" icon="arrow-left" onClick={backFromGlobalVars}>
@@ -8527,6 +9121,13 @@ function Extension() {
             placeholder="What {{ $global:TITLE }} should evaluate to. Place {{ insert }} where you want to insert a variable, then choose it from the Insert menus above."
             onInput={(e: any) => setGlobalVarBodyDraft(e.currentTarget.value)}
           />
+          {globalUnknownFunctions.length > 0 ? (
+            <s-banner tone="warning" heading="Unrecognized function">
+              <s-text>
+                {`Not a function this app knows: ${globalUnknownFunctions.join(', ')}. It will be printed as plain text. Check the spelling against the Syntax Guide; a function with options needs "=", for example #if=CONDITION.`}
+              </s-text>
+            </s-banner>
+          ) : null}
           {bracesBalanced(stripComments(globalVarBodyDraft)) ? null : (
             <s-banner tone="warning" heading="Unbalanced double curly braces">
               <s-text>
@@ -8567,6 +9168,17 @@ function Extension() {
       </s-modal>
     </s-page>
   );
+  return { renderGlobalVarsView };
+}
+function Extension() {
+  const s = useAppState();
+  const shared = makeSharedViews(s);
+  const { renderEditorView } = makeEditorView(s, shared);
+  const { renderSelectionView } = makeSelectionView(s, shared);
+  const { renderSettingsView } = makeSettingsView(s, shared);
+  const { renderGlobalVarsView } = makeGlobalsView(s, shared);
+  const { renderMainView } = makeMainView(s, shared);
+  const { view, selectionSlot } = s;
   if (view === 'editor') return renderEditorView();
   if (view === 'selection' && selectionSlot) return renderSelectionView();
   if (view === 'settings') return renderSettingsView();

@@ -35,10 +35,22 @@ export function planMultiTemplateDownload(
   mode: MultiDownloadMode,
 ): FilePlan {
   const timestamp = formatTimestamp(now);
+  // A failure names the template it came from, since several are being built.
+  const named = <T,>(title: string, run: () => T): T => {
+    try {
+      return run();
+    } catch (err: unknown) {
+      const message = err && typeof (err as Error).message === 'string' ? (err as Error).message : String(err);
+      throw new Error(`Template "${title}": ${message}`);
+    }
+  };
   const plans = templates
     .map((t) => ({
+      title: t.title,
       type: t.fileBreak ?? 'unset',
-      plan: planOutputFiles(t.title, t.body, t.extension, products, notes, t.fileBreak, t.mergeCondition, primaryDomain, now, globalBodiesByTitle),
+      plan: named(t.title, () =>
+        planOutputFiles(t.title, t.body, t.extension, products, notes, t.fileBreak, t.mergeCondition, primaryDomain, now, globalBodiesByTitle),
+      ),
     }))
     .filter((p) => p.plan.count > 0);
 
@@ -92,7 +104,7 @@ export function planMultiTemplateDownload(
     zipName: `multiple-templates-${timestamp}.zip`,
     build: (index: number): ZipEntry => {
       const slot = slots[index];
-      const entry = plans[slot.plan].plan.build(slot.file);
+      const entry = named(plans[slot.plan].title, () => plans[slot.plan].plan.build(slot.file));
       return { name: uniqueName(slot.folder + slot.prefix + entry.name), content: entry.content };
     },
     sourceIdsByIndex: slots.map((s) => plans[s.plan].plan.sourceIdsByIndex[s.file] || []),

@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const src = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'src', 'ui', 'Extension.tsx'), 'utf8');
+// The UI source in its original order: the state hook, the views, then the component that picks the page.
+const UI_FILES = ['app-state.tsx', 'views/shared.tsx', 'views/editor.tsx', 'views/selection.tsx', 'views/main.tsx', 'views/settings.tsx', 'views/globals.tsx', 'Extension.tsx'];
+const src = UI_FILES.map((f) => fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'src', 'ui', f), 'utf8')).join('\n');
 const between = (a: string, b: string): string => {
   const i = src.indexOf(a);
   expect(i, a).toBeGreaterThan(-1);
@@ -167,7 +169,8 @@ describe('multi-template download and selection view controls', () => {
     expect(view).toContain('Clear Selected');
     expect(view).toContain('onClick={clearCheckedFromSelectionDraft}');
     expect(view).not.toContain('isPublicSelection ? <s-table-header>Use');
-    expect(view.indexOf('Save\n        </s-button>')).toBeLessThan(view.indexOf('Reorder\n        </s-button>'));
+    expect(view.indexOf('Save\n        </s-button>')).toBeGreaterThan(-1);
+    expect(view).toContain('Reorder\n              </s-button>');
     expect(view).toContain("variant={reorderMode ? 'primary' : undefined}");
     expect(view).toContain('{reorderMode ? (');
     expect(view).toContain('{reorderMode ? <s-table-header>Order</s-table-header> : null}');
@@ -190,16 +193,16 @@ describe('template folders, move and copy', () => {
     expect(src).toContain('commandFor="template-add-menu"');
     expect(src).toContain('Add template');
     expect(src).toContain('Add folder');
-    expect(src).toContain('<s-modal id="folder-name-modal"');
+    expect(src).toContain('id="folder-name-modal"');
   });
   it('a folder shows its bold name with a triple-dots menu (rename, delete) and expands its templates on click, indented', () => {
     expect(src).toContain("rowDomId('folder-toggle', folder.id)");
     expect(src).toContain('Rename folder');
     expect(src).toContain('Delete folder');
-    expect(src).toContain('rows.push(renderTemplateRow(tpl, 1, item.folder.id));');
+    expect(src).toContain('rows.push(renderTemplateRow(tpl, depth + 1, item.folder.id));');
     expect(src).toContain('{templateTable.rows}');
     expect(src).toContain('borderWidth="none none none base"');
-    expect(src).toContain('renderTemplateRow(tpl, 1, item.folder.id)');
+    expect(src).toContain('renderTemplateRow(tpl, depth + 1, item.folder.id)');
   });
   it('the template menu has Move (a folder checklist; unchecking returns it to the main list) and Copy template', () => {
     expect(src).toContain('commandFor="move-template-modal"');
@@ -241,7 +244,7 @@ describe('folder pinning and icon', () => {
   it('a folder can be pinned from its menu and shows a large bold arrow beside a bold name', () => {
     expect(src).toContain('onClick={() => toggleFolderPin(folder)}');
     expect(src).toContain("<s-heading>{open ? '▼' : '▶'}</s-heading>");
-    expect(src).toContain('<s-heading>{folder.name}</s-heading>');
+    expect(src).toContain('<s-heading>{path || folder.name}</s-heading>');
     expect(src).not.toContain('📁');
     expect(src).not.toContain('📂');
   });
@@ -288,7 +291,7 @@ describe('multi-folder templates and pinned folder menu', () => {
 describe('folder fixes: Manage, table rebuild, folder clicks', () => {
   it('Manage lists Main page first and applies the checkbox state the event reports', () => {
     const modal = between('<s-modal id="move-template-modal"', '</s-modal>');
-    expect(modal.indexOf('label="Main page"')).toBeLessThan(modal.indexOf('label={folder.name}'));
+    expect(modal.indexOf('label="Main page"')).toBeLessThan(modal.indexOf('label={folderPath(templateFolders, folder.id)}'));
     expect(modal).toContain('setTemplateMain(managed.id, want)');
     expect(modal).toContain('const want = Boolean(e.currentTarget.checked);');
     expect(modal).toContain('if (!managed || want === inFolder) return;');
@@ -341,5 +344,81 @@ describe('JSX attributes are intact', () => {
   });
   it('the template body label is hidden visually (kept for accessibility)', () => {
     expect(src).toContain('label="Body"\n            labelAccessibilityVisibility="exclusive"');
+  });
+});
+
+describe('unrecognized function warning', () => {
+  it('both editors show it', () => {
+    expect(src).toContain('unrecognizedFunctions(editorBody)');
+    expect(src).toContain('unrecognizedFunctions(globalVarBodyDraft)');
+    expect(src.match(/heading="Unrecognized function"/g)).toHaveLength(2);
+  });
+});
+
+describe('preview and download errors', () => {
+  it('the preview is built only while its popup is open, after a pause', () => {
+    expect(src).toContain('if (!previewOpen) return;');
+    expect(src).toContain('onHide={() => setPreviewOpen(false)}');
+    expect(src).toContain('const delay = previewFreshRef.current ? 0 : PREVIEW_DEBOUNCE_MS;');
+    expect(src).not.toContain('const preview = useMemo');
+  });
+  it('the download and preview banners show the reason', () => {
+    expect(src).toContain('setDownloadError(errorText(err));');
+    expect(src).toContain("{downloadError ? ` Reason: ${downloadError}` : ' Try a different selection or template.'}");
+    expect(src).toContain("{preview.error ? ` Reason: ${preview.error}` : ''}");
+  });
+});
+
+describe('UI module layout', () => {
+  it('Extension.tsx only picks the page; the pages are separate view modules', () => {
+    const ext = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'src', 'ui', 'Extension.tsx'), 'utf8');
+    expect(ext.split('\n').length).toBeLessThan(60);
+    expect(ext).toContain('const s = useAppState();');
+    for (const v of ['makeEditorView', 'makeSelectionView', 'makeSettingsView', 'makeGlobalsView', 'makeMainView']) expect(ext).toContain(v);
+  });
+});
+
+describe('subfolders in the template list', () => {
+  it('a folder menu offers Add subfolder and Move folder; Move cannot pick the folder itself or anything below it', () => {
+    expect(src).toContain('onClick={() => openAddFolder(folder.id)}');
+    expect(src).toContain('onClick={() => setMovingFolderId(folder.id)}');
+    expect(src).toContain('<s-modal id="move-folder-modal" heading="Move folder">');
+    expect(src).toContain('.filter(({ folder }) => !below.has(folder.id))');
+    expect(src).toContain('onClick={() => openAddFolder(null)}');
+  });
+  it('rows nest: subfolders and templates one level deeper, with a line per level', () => {
+    expect(src).toContain('for (const child of item.children) addFolder(child, depth + 1);');
+    expect(src).toContain('rows.push(renderFolderRow(item.folder, open, depth, item.path));');
+  });
+});
+
+describe('in-stock variant picks, selection page swap, spacing, remembered selection page', () => {
+  it('ticking a product (by hand or in bulk) starts it with its in-stock variants', () => {
+    expect(src).toContain('const pick = initialVariantPick(product);');
+    expect(src).toContain('const pick = initialVariantPick(p);');
+    expect(src).toContain("mode === 'shown' ? displayedProducts : displayedProducts.filter(productHasStock);");
+    expect(src).toContain('const step = nextSelectAllStep(');
+  });
+  it('every variant may be unticked, and downloads use only products with a ticked variant', () => {
+    expect(src).not.toContain('if (next.length === 0) return prev;');
+    expect(src).not.toContain('if (ids.size === 0) return p;');
+    expect(src).toContain('selectedProductList.filter((p: ProductData) => p.variants.length > 0)');
+    const download = between('const canDownload =', 'const downloadBuildFailed');
+    expect(download).not.toContain('selectedProductList');
+  });
+  it('the selection page has Select All in the header and Reorder beside the selected count', () => {
+    const view = between('const renderSelectionView', 'return { renderSelectionView }');
+    const h = view.indexOf('slot="header-actions"');
+    const header = view.slice(h, view.indexOf('</s-stack>', h));
+    expect(header).toContain('onClick={toggleSelectAllInSelection}');
+    expect(header).not.toContain('Reorder');
+    expect(view.indexOf('Reorder\n')).toBeLessThan(view.indexOf('{checkedItemCount} selected'));
+  });
+  it('a little space sits above the Products / Templates sections', () => {
+    expect(src).toContain('<s-box paddingBlockStart="small" />\n      <s-grid gridTemplateColumns="2fr 1fr" gap="base">');
+  });
+  it('the open selection page is remembered and reopened after a reload', () => {
+    expect(src).toContain("openSelection: view === 'selection' && selectionSlot ? selectionSlot : null,");
+    expect(src).toContain('openSelectionView(slot);');
   });
 });

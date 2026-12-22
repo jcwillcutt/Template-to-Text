@@ -57,3 +57,12 @@ describe('registerClick (double click detection)', () => {
     expect(run([['x', 0], ['y', 600], ['y', 700]])).toEqual([false, false, true]);
   });
 });
+
+import { errorText } from '../../src/ui/interaction';
+describe('errorText', () => {
+  it('gives the message of an error, or the value as text', () => {
+    expect(errorText(new Error('Loop limit reached'))).toBe('Loop limit reached');
+    expect(errorText('plain')).toBe('plain');
+    expect(errorText(new Error(''))).toBe('Error');
+  });
+});

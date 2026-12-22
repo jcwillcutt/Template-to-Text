@@ -24,7 +24,7 @@ import {
 } from './ast';
 import { formatDateTime } from './datetime';
 import { restoreWhitespaceTokens } from './lexicon';
-import { UNRESOLVED_VARIABLE_ERROR_PREFIX, deprecatedSyntaxMarker, unknownOptionMarker, unresolvedVariableMarker } from './markers';
+import { UNRESOLVED_VARIABLE_ERROR_PREFIX, deprecatedSyntaxMarker, mathNotFiniteMarker, unknownOptionMarker, unresolvedVariableMarker } from './markers';
 import { evaluateMathExpression } from './math';
 import { parseInline } from './parse';
 import { foreachSelection, noteToPseudoProduct } from './rows';
@@ -93,6 +93,7 @@ export function createCtx(
     ctl: 0,
     sawMarker: false,
     steps: 0,
+    condDepth: 0,
     window: null,
   };
 }
@@ -143,7 +144,13 @@ function readString(str: string): Reading {
 
 function readOperand(o: Operand, ctx: Ctx, sc: Scope): Reading {
   if (o.constant !== null) return o.pre ?? (o.pre = readString(o.constant));
-  const s = evalNodes(o.nodes, 0, ctx, sc, false);
+  ctx.condDepth += 1;
+  let s: string;
+  try {
+    s = evalNodes(o.nodes, 0, ctx, sc, false);
+  } finally {
+    ctx.condDepth -= 1;
+  }
   if (s.indexOf(MARKER_SNIPPET) !== -1) ctx.sawMarker = true;
   return readString(s);
 }
@@ -415,7 +422,11 @@ function evalMath(expr: Node[], ctx: Ctx, sc: Scope, numeric: boolean): string {
   const expression = evalNodes(expr, 0, ctx, sc, true);
   try {
     const value = evaluateMathExpression(expression);
-    if (Number.isFinite(value)) return String(value);
+    // Rounded to 15 significant digits, which removes binary floating-point noise (0.1 + 0.2 gives 0.3, not
+    // 0.30000000000000004) without changing any real digit.
+    if (Number.isFinite(value)) return String(Number(value.toPrecision(15)));
+    // Division by zero (1/0, 0/0) has no number to show.
+    return numeric ? '0' : ctx.condDepth > 0 ? '' : mathNotFiniteMarker(expression.trim());
   } catch (err: unknown) {
     // A bare (forgotten-braces) variable inside the equation shows a visible marker. In a numeric context
     // text can't appear, so it falls through to 0.

@@ -12,6 +12,7 @@ describe('view state', () => {
     order: { p1: 1, p2: 2 },
     templateIds: ['t1', 't2'],
     expandedFolderIds: ['f1'],
+    openSelection: 'public_2',
   });
   it('round-trips through JSON', () => {
     expect(parseViewState(JSON.parse(JSON.stringify(state)))).toEqual(state);
@@ -25,7 +26,7 @@ describe('view state', () => {
     expect(parseViewState('nope')).toBeNull();
     expect(parseViewState({ v: 2 })).toBeNull();
     const partly = parseViewState({ v: 1, search: 5, productIds: ['a', 7], templateIds: 'x', order: { a: 'z', b: 2 } });
-    expect(partly).toMatchObject({ search: '', productIds: ['a'], templateIds: [], order: { b: 2 } });
+    expect(partly).toMatchObject({ search: '', productIds: ['a'], templateIds: [], order: { b: 2 }, openSelection: null });
   });
 });
 
@@ -52,5 +53,17 @@ describe('single file zip setting', () => {
     expect(parseSingleFileAsZip(true)).toBe(true);
     expect(parseSingleFileAsZip(false)).toBe(false);
     expect(parseSingleFileAsZip('no')).toBe(true);
+  });
+});
+
+describe('remembered selection page and empty variant picks', () => {
+  it('keeps which selection page was open, and an empty variant pick (no variant chosen)', () => {
+    const st = buildViewState({
+      search: '', productIds: ['p1'], variantIds: { p1: [] }, notes: {}, noteObjects: [], order: {}, templateIds: [],
+      expandedFolderIds: [], openSelection: 'current',
+    });
+    const back = parseViewState(JSON.parse(JSON.stringify(st)));
+    expect(back?.openSelection).toBe('current');
+    expect(back?.variantIds).toEqual({ p1: [] });
   });
 });

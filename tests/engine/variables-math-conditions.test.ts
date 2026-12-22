@@ -47,7 +47,8 @@ describe('equations', () => {
     expect(eq('-2^2')).toBe('4'); // unary minus binds tighter than ^ in this grammar
     expect(eq('7%4')).toBe('3');
     expect(eq('7/2')).toBe('3.5');
-    expect(eq('0.1+0.2')).toBe(String(0.1 + 0.2));
+    expect(eq('0.1+0.2')).toBe('0.3'); // floating-point noise removed (15 significant digits)
+    expect(eq('10/3')).toBe('3.33333333333333');
   });
   it('variables must be wrapped in braces', () => {
     expect(render('{{ x = 3 }}{{ = {{x}} + 1 }}', one)).toBe('4');
@@ -58,8 +59,11 @@ describe('equations', () => {
     expect(render('{{ = {{ product.title }} + 5 }}', one)).toBe('5');
     expect(render('{{ = {{ nothing }} + 5 }}', one)).toBe('5');
   });
-  it('division by zero and malformed equations render empty', () => {
-    expect(eq('1/0')).toBe('');
+  it('division by zero shows a marker (empty inside a condition); malformed equations render empty', () => {
+    expect(eq('1/0')).toBe('[[ equation "1/0" divides by zero ]]');
+    expect(eq('0/0')).toContain('divides by zero');
+    expect(render('{{ #if={{ = 1/0 }} }}t{{ #else }}f{{ /if }}')).toBe('f');
+    expect(render('{{ #if={{ = 1/0 }} == }}empty{{ /if }}')).toBe('empty');
     expect(eq('1+')).toBe('');
     expect(eq('(1+2')).toBe('');
     expect(eq('')).toBe('');

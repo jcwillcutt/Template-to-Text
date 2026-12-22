@@ -13,6 +13,9 @@ export interface VariantData {
   costPerItem: string | null;
   barcode: string | null;
   inventoryQuantity: number | null;
+  // Whether Shopify tracks this variant's inventory (inventoryItem.tracked). An untracked variant always counts as in
+  // stock. Absent when not loaded.
+  tracked?: boolean | null;
   selectedOptions: { name: string; value: string }[];
 }
 
@@ -72,6 +75,8 @@ export type FileBreak = 'selection' | 'object' | 'product' | 'note' | 'variant';
 export interface TemplateFolder {
   id: string;
   name: string;
+  // The folder this one sits inside; absent/null = top level. A parent that no longer exists (or a loop) counts as top level.
+  parentId?: string | null;
   // A pinned folder sorts among the pinned templates (by when it was pinned, newest first) instead of below them.
   pinned?: boolean;
   pinnedAt?: number | null;
@@ -146,10 +151,9 @@ export interface PageInfo {
 export interface SelectionEntry {
   id: string;
   note: string;
-  // Which of the product's variants are selected, by variant gid. Absent or empty means "every
-  // variant" -- the same meaning a stored entry with no `variantIds` field already has, so no
-  // existing stored selection needs migrating. Meaningless (and always omitted) for a standalone
-  // note entry.
+  // Which of the product's variants are selected, by variant gid. Absent means "every variant" (as
+  // in every older stored selection); an empty list means none (the product was ticked with no
+  // variant in stock). Meaningless (and always omitted) for a standalone note entry.
   variantIds?: string[];
 }
 

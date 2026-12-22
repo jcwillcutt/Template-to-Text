@@ -43,3 +43,12 @@ export function registerClick(
   }
   return { isDouble: false, next: { id, at: now } };
 }
+
+// Pause after the last edit before the editor Preview is rebuilt.
+export const PREVIEW_DEBOUNCE_MS = 300;
+
+// The message of a thrown error, for showing to the merchant.
+export function errorText(err: unknown): string {
+  if (err && typeof (err as Error).message === 'string' && (err as Error).message !== '') return (err as Error).message;
+  return String(err);
+}

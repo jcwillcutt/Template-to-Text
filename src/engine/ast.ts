@@ -244,6 +244,9 @@ export interface Ctx {
   sawMarker: boolean;
   // Loop iterations executed so far in this file (see MAX_STEPS in evaluate.ts).
   steps: number;
+  // > 0 while a condition's operands are evaluated: an equation dividing by zero there reads as empty (FALSE), as it
+  // always did, instead of showing its marker text (which would make the condition TRUE).
+  condDepth: number;
   // Window onto the first selection-scope foreach's items, when Merge IF split that list into files.
   window: { node: ForeachNode; from: number; to: number } | null;
 }

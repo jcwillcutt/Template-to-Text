@@ -65,7 +65,7 @@ const PRODUCTS_QUERY = `query SearchProducts($first: Int, $after: String, $last:
               sku
               price
               compareAtPrice
-              inventoryItem { unitCost { amount } }
+              inventoryItem { tracked unitCost { amount } }
               barcode
               inventoryQuantity
               selectedOptions { name value }
@@ -121,6 +121,7 @@ function parseFolders(rawValue: any): TemplateFolder[] {
         list.push({
           id: typeof item.id === 'string' && item.id ? item.id : generateFolderId(),
           name: item.name,
+          parentId: typeof item.parentId === 'string' && item.parentId ? item.parentId : null,
           pinned: item.pinned === true,
           pinnedAt: typeof item.pinnedAt === 'number' && Number.isFinite(item.pinnedAt) ? item.pinnedAt : null,
         });
@@ -428,7 +429,7 @@ const PRODUCTS_BY_IDS_QUERY = `query ProductsByIds($ids: [ID!]!) {
             sku
             price
             compareAtPrice
-            inventoryItem { unitCost { amount } }
+            inventoryItem { tracked unitCost { amount } }
             barcode
             inventoryQuantity
             selectedOptions { name value }

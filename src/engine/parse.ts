@@ -515,6 +515,39 @@ function buildBlock(frame: Frame): Node {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Editor warning: every `{{ #name }}` / `{{ /name }}` tag in the text that is not a function this engine knows
+// (usually a typo such as `#cas=upper`, or `#if` without `=CONDITION`). Such tags are printed as plain text, so the
+// editors list them. Tags nested inside other tags' options are checked too.
+export function unrecognizedFunctions(text: string): string[] {
+  const found: string[] = [];
+  const visit = (t: string, depth: number): void => {
+    if (depth > 64) return;
+    for (const item of lex(t)) {
+      if ('text' in item) continue;
+      const head = item.inner.replace(/^\s+/, '');
+      const trimmed = item.inner.trim();
+      let known = true;
+      if (trimmed[0] === '#') {
+        known =
+          trimmed === '#else' ||
+          trimmed === '#comment' ||
+          /^#ifelse=/.test(head) ||
+          OPENERS.some((o) => o.re.test(head));
+      } else if (trimmed[0] === '/') {
+        known = /^\/(comment|return|space|tab)$/.test(trimmed) || CLOSERS.some((c) => c.re.test(trimmed));
+      }
+      if (!known) {
+        const name = (trimmed.match(/^[#/][^\s=,{}]*/) as RegExpMatchArray)[0];
+        if (found.indexOf(name) === -1) found.push(name);
+      }
+      visit(item.inner, depth + 1);
+    }
+  };
+  visit(stripComments(applyWhitespaceControl(text)), 0);
+  return found;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Full-mode parse.
 export function parseFull(text: string): Compiled {
   const root: Node[] = [];

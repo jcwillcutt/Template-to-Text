@@ -200,6 +200,19 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
   (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
   copy, which made its label visible.
+* **In-stock variant picks:** ticking a product (by hand, Select all shown or Select all in stock) ticks only its in-stock variants
+  (more than 0 on hand, or inventory not tracked -- `inventoryItem.tracked` is now loaded); a product with none in stock is ticked
+  with no variants. Any variant may be unticked; a product with no ticked variant stays ticked but is left out of downloads and the
+  Preview (`printableProductList`). An empty `variantIds` list now means "none" (absent still means "all"), in memory, in saved
+  selections and in the remembered page. "Select all shown" has three steps per page: in-stock variants, then the rest, then untick
+  (`src/ui/stock.ts`). Select all in stock targets products with any in-stock variant.
+* **Selection page / spacing / return:** the selection page has Select All in the header and Reorder beside the "n selected"
+  count; the main page has a little space under its button row; the open selection page is remembered, so coming back from a
+  product page reopens it (unsaved edits on that page are not kept).
+* **Subfolders:** template folders can be nested to any depth (`TemplateFolder.parentId`). A folder's menu has Add subfolder and Move folder (top level or any folder not inside it); deleting a folder moves its subfolders up a level; folder names must be unique only within the same parent; an open folder shows its subfolders, then its templates, each level with its own line on the left; searches list matching folders flat with their path ("Strings / Electric"); Manage lists folders by path. A missing parent or a loop counts as top level.
+* **Preview, errors, decimals:** the editor Preview is built only while its popup is open (300 ms after the last edit); download and Preview errors show their reason; equation results drop floating-point noise (15 significant digits) and a division by zero shows a marker (still FALSE inside conditions); `#case=fN` rounds down and `#case=rN` rounds to N decimals.
+* **Unrecognized function warning:** the template editor and the global-variable editor list any `{{ #name }}` / `{{ /name }}` tag the engine does not know (a typo such as `#cas`, or `#if` without `=`), since such tags are printed as plain text (`unrecognizedFunctions` in `parse.ts`).
+* **Output escaping** is part of `{{ #case=... }}`: `csv` (quotes only when needed), `csv-quoted`, `tsv`, `json`, `html`, `xml`, `url` (syntax guide section 9).
 * **`{{ #ifelse=COND }}`** (else-if) is available inside `#if` blocks, any number of times, closed by the one `{{ /if }}` (syntax guide section 7; `tests/engine/ifelse.test.ts`).
 * **Single files are wrapped in a zip by default:** browsers (Chrome 152, Safari 26.5, and others reported) ignore a plain single-file data link from the admin
   while zip data links download. Settings > Download Settings has "A download that is one file": wrap it in a .zip (default) or download the file itself.

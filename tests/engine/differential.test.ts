@@ -164,6 +164,13 @@ describe('intentional divergences from the legacy engine', () => {
     expect(normalizeLegacy(runLegacy(body, withNote)).contents[0]).toBe('[hi product-1]'); // evaluated as template code
     expect(runNext(body, withNote).contents[0]).toBe('[hi {{ product.handle }}]');
   });
+  it('equations: floating-point noise is removed and a division by zero shows a marker (legacy: noise, and blank)', () => {
+    expect(L('{{ = 0.1+0.2 }}|{{ = 1/0 }}')).toBe('0.30000000000000004|');
+    expect(N('{{ = 0.1+0.2 }}|{{ = 1/0 }}')).toBe('0.3|[[ equation "1/0" divides by zero ]]');
+    // inside a condition a division by zero still reads as empty, as before
+    expect(L('{{ #if={{ = 1/0 }} }}t{{ #else }}f{{ /if }}')).toBe('f');
+    expect(N('{{ #if={{ = 1/0 }} }}t{{ #else }}f{{ /if }}')).toBe('f');
+  });
   it('a global may use another global (legacy showed an error marker)', () => {
     const withGlobals: RunOpts = { products: [makeProduct(1)], fileBreak: 'selection', globals: { g: 'G{{ product.handle }}', n: '[{{ $global:g }}]' } };
     expect(normalizeLegacy(runLegacy('{{ $global:n }}', withGlobals)).contents[0]).toContain('was not expanded');
