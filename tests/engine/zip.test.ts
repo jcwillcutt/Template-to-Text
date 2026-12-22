@@ -77,10 +77,10 @@ describe('helpers', () => {
 });
 
 describe('singleFileDataUrl', () => {
-  it('is a base64 octet-stream link (like the zip link) whose body decodes back to the exact text', () => {
+  it('is a base64 link declared as zip (like the zip link) whose body decodes back to the exact text', () => {
     const text = 'Line 1\nTab\there — “quotes” ✓ 日本語';
     const url = singleFileDataUrl(text);
-    expect(url.startsWith('data:application/octet-stream;base64,')).toBe(true);
+    expect(url.startsWith('data:application/zip;base64,')).toBe(true); // declared as zip: the only kind seen to download
     expect(Buffer.from(url.split(',')[1], 'base64').toString('utf8')).toBe(text);
   });
 });

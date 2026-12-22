@@ -183,11 +183,12 @@ export function buildZipBase64(entries: ZipEntry[]): string {
   return base64FromBytes(full);
 }
 
-// The download link for a single (non-zip) file. Base64 with a generic binary type, exactly like the zip link that is
-// known to download: a percent-encoded text data link was silently ignored by the browser. The file name (with its
-// extension) comes from the link's `download` attribute.
+// The download link for a single (non-zip) file. In the admin, only links declared as zip have been seen to download:
+// a percent-encoded text link and a base64 `application/octet-stream` link were both silently ignored. So the file is
+// declared as zip too (an experiment); its real name and extension come from the link's `download` attribute, and the
+// content is the file itself, unchanged.
 export function singleFileDataUrl(content: string): string {
-  return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
+  return `data:application/zip;base64,${base64FromBytes(utf8Bytes(content))}`;
 }
 
 // `report.csv` -> `report.zip`: the name of the zip a single file is wrapped in.

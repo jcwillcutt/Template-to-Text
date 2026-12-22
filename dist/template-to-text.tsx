@@ -1728,7 +1728,7 @@ function buildZipBase64(entries: ZipEntry[]): string {
   return base64FromBytes(full);
 }
 function singleFileDataUrl(content: string): string {
-  return `data:application/octet-stream;base64,${base64FromBytes(utf8Bytes(content))}`;
+  return `data:application/zip;base64,${base64FromBytes(utf8Bytes(content))}`;
 }
 function zipNameForFile(fileName: string): string {
   const dot = fileName.lastIndexOf('.');
