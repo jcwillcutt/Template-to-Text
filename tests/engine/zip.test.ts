@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildZipBase64, mediaTypeForExtension, crc32, utf8Bytes, base64FromBytes, singleFileDataUrl, zipNameForFile } from '../../src/engine/zip';
+import { buildZipBase64, mediaTypeForExtension, crc32, utf8Bytes, base64FromBytes, singleFileDataUrl, zipNameForFile, htmlPageUrl, releaseHtmlPageUrl } from '../../src/engine/zip';
 import { loadLegacyEngine } from '../helpers/legacy-oracle';
 
 // A tiny independent ZIP reader (STORE entries only) so the test doesn't just compare against our own writer.
@@ -91,5 +91,15 @@ describe('zipNameForFile', () => {
     expect(zipNameForFile('a.b.csv')).toBe('a.b.zip');
     expect(zipNameForFile('noext')).toBe('noext.zip');
     expect(zipNameForFile('.hidden')).toBe('.hidden.zip');
+  });
+});
+
+describe('htmlPageUrl', () => {
+  it('makes a blob address holding the exact page where the runtime has Blob URLs, and releases it', async () => {
+    const page = '<p>Caf\u00e9 &amp; tags</p>';
+    const url = htmlPageUrl(page);
+    expect(url.startsWith('blob:')).toBe(true);
+    releaseHtmlPageUrl(url);
+    releaseHtmlPageUrl('data:text/html,x'); // a data address needs no release
   });
 });

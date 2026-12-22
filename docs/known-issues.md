@@ -200,6 +200,12 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
   (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
   copy, which made its label visible.
+* **Opening a single HTML download (unverified in a live admin):** Settings > Download Settings > "A download that is one HTML file":
+  Open HTML on Download (the button opens the page in a new tab, no download), Open HTML and Download (opens the page; the popup
+  that follows has the download button), Download HTML Only (default, unchanged). Saved in extension storage (`html_open_mode`).
+  The page is offered as a `blob:` address (browsers refuse to open `data:` pages in a new tab); whether Shopify's sandbox lets that
+  tab open is unconfirmed, so the popup always offers the download as a fallback. One click can follow only one link, so "Open and
+  Download" needs the second click in the popup. Multi-file downloads (zips) are not opened.
 * **In-stock variant picks:** ticking a product (by hand, Select all shown or Select all in stock) ticks only its in-stock variants
   (more than 0 on hand, or inventory not tracked -- `inventoryItem.tracked` is now loaded); a product with none in stock is ticked
   with no variants. Any variant may be unticked; a product with no ticked variant stays ticked but is left out of downloads and the

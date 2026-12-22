@@ -2,6 +2,7 @@
 // Moved verbatim out of the former single Extension component; `s` is the app state (see app-state.tsx).
 export function makeSettingsView(s: AppState, shared: SharedViews) {
   const {
+    htmlOpenMode, chooseHtmlOpenMode,
     primaryDomain, historyLoading, historyError, historySearch, setHistorySearch, downloadMode, singleFileAsZip,
     backToMain, openGlobalVarsPage, chooseDownloadMode, chooseSingleFileAsZip, historyCombinedAll,
     historyRowsFiltered
@@ -153,6 +154,31 @@ export function makeSettingsView(s: AppState, shared: SharedViews) {
               Download the file itself (some browsers ignore this)
             </s-choice>
           </s-choice-list>
+          <s-choice-list
+            label="A download that is one HTML file"
+            name="html-open-mode"
+            onChange={(e: any) => {
+              const value = (e.currentTarget?.values ?? e.target?.values ?? [])[0];
+              if (value === 'open' || value === 'both' || value === 'download') chooseHtmlOpenMode(value);
+            }}
+          >
+            <s-choice value="open" selected={htmlOpenMode === 'open'}>
+              Open HTML on Download
+            </s-choice>
+            <s-choice value="both" selected={htmlOpenMode === 'both'}>
+              Open HTML and Download
+            </s-choice>
+            <s-choice value="download" selected={htmlOpenMode === 'download'}>
+              Download HTML Only
+            </s-choice>
+          </s-choice-list>
+          <s-text color="subdued">
+            {htmlOpenMode === 'download'
+              ? 'The HTML file is downloaded like any other file.'
+              : htmlOpenMode === 'open'
+                ? 'Download Files opens the page in a new tab instead of downloading it.'
+                : 'Download Files opens the page in a new tab; the popup that follows has a button to download it too.'}
+          </s-text>
           <s-text color="subdued">
             {downloadMode === 'grouped'
               ? 'One zip (multiple-templates-DATE) holding each template’s usual files or folder.'

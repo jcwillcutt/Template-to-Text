@@ -200,6 +200,12 @@ export function useAppState() {
   // Settings > Download Settings: how a multi-template download is packaged.
   const [downloadMode, setDownloadMode] = useState<MultiDownloadMode>('grouped');
   const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
+  // What Download Files does for a single HTML file (see HtmlOpenMode).
+  const [htmlOpenMode, setHtmlOpenMode] = useState<HtmlOpenMode>('download');
+  // Whether the last Download Files click opened a page in a new tab (for the confirmation popup's wording).
+  const [lastClickOpened, setLastClickOpened] = useState<boolean>(false);
+  // The page address for opening the current single HTML file in a new tab; released when it is replaced.
+  const openUrlRef = useRef<string | null>(null);
   const [reorderMode, setReorderMode] = useState<boolean>(false);
   // The last template click (double-click detection).
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
@@ -254,7 +260,8 @@ export function useAppState() {
   // Download: filename shown in the confirmation popup after the merchant clicks the download link.
   const [confirmedName, setConfirmedName] = useState<string>('');
   // The prepared download (data URL + filename), built asynchronously whenever the selection changes.
-  const [download, setDownload] = useState<{ href: string; name: string; isZip: boolean } | null>(
+  // `openHref`: the page address to open in a new tab, set only for a single HTML file when HTML opening is on.
+  const [download, setDownload] = useState<{ href: string; name: string; isZip: boolean; openHref?: string } | null>(
     null,
   );
   // Progress of the asynchronous download preparation: how many files are done out of the total, and
@@ -832,6 +839,7 @@ export function useAppState() {
       try {
         setDownloadMode(parseDownloadMode(await shopify.storage.get(DOWNLOAD_MODE_KEY)));
         setSingleFileAsZip(parseSingleFileAsZip(await shopify.storage.get(SINGLE_FILE_ZIP_KEY)));
+        setHtmlOpenMode(parseHtmlOpenMode(await shopify.storage.get(HTML_OPEN_KEY)));
       } catch {
         // No saved setting: the default (group by template) stays.
       }
@@ -1668,6 +1676,16 @@ export function useAppState() {
     }
   };
 
+  const chooseHtmlOpenMode = (mode: HtmlOpenMode): void => {
+    setHtmlOpenMode(mode);
+    try {
+      const written = shopify.storage.set(HTML_OPEN_KEY, mode);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+      // Storage unavailable: the choice lasts for this session only.
+    }
+  };
+
   const chooseSingleFileAsZip = (asZip: boolean): void => {
     setSingleFileAsZip(asZip);
     try {
@@ -2081,17 +2099,24 @@ export function useAppState() {
         }
         if (plan.zipName == null) {
           const single = files[0];
+          // A single HTML page can also be opened in a new tab (Settings > Download Settings).
+          const openHref =
+            htmlOpenMode !== 'download' && isHtmlFileName(single.name) ? htmlPageUrl(single.content) : undefined;
+          if (openUrlRef.current && openUrlRef.current !== openHref) releaseHtmlPageUrl(openUrlRef.current);
+          openUrlRef.current = openHref ?? null;
           if (singleFileAsZip) {
             setDownload({
               href: `data:application/zip;base64,${buildZipBase64([single])}`,
               name: zipNameForFile(single.name),
               isZip: true,
+              openHref,
             });
           } else {
             setDownload({
               href: singleFileDataUrl(single.content),
               name: single.name,
               isZip: false,
+              openHref,
             });
           }
           setDownloadProgress(null);
@@ -2116,7 +2141,7 @@ export function useAppState() {
       }
     };
     prepare();
-  }, [selectedTemplates, printableProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip]);
+  }, [selectedTemplates, printableProductList, noteObjects, primaryDomain, globalBodiesByTitle, downloadMode, singleFileAsZip, htmlOpenMode]);
 
   // Whether the current selection is valid but the content could not be built.
   const downloadBuildFailed = canDownload && downloadFailed;
@@ -2127,6 +2152,7 @@ export function useAppState() {
   const onDownloadClick = (): void => {
     if (!download) return;
     setConfirmedName(download.name);
+    setLastClickOpened(Boolean(download.openHref));
     // History (session 17): only actual downloads are logged, never a preview -- see
     // pendingDownloadTouchesRef's own comment for why this is captured at build time but only
     // written here, on the real click.
@@ -2894,6 +2920,7 @@ export function useAppState() {
   }, [historyCombinedAll, historySearch]);
 
   return {
+    htmlOpenMode, chooseHtmlOpenMode, lastClickOpened,
     printableProductList,
     view, setView, shopIdRef, primaryDomain, setPrimaryDomain, products, setProducts, productSearch,
     setProductSearch, appliedSearch, setAppliedSearch, searchTimerRef, searchNotice, setSearchNotice,

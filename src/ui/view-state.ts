@@ -32,6 +32,20 @@ export function parseSingleFileAsZip(raw: unknown): boolean {
   return raw !== false;
 }
 
+// Settings > Download Settings: what clicking Download Files does when the download is a single HTML file.
+//   download -- download it (as set for single files: plain or wrapped in a zip);
+//   open     -- open it in a new tab instead (no download);
+//   both     -- open it in a new tab, and offer the download in the confirmation popup.
+export type HtmlOpenMode = 'download' | 'open' | 'both';
+export const HTML_OPEN_KEY = 'html_open_mode';
+
+export function parseHtmlOpenMode(raw: unknown): HtmlOpenMode {
+  return raw === 'open' || raw === 'both' ? raw : 'download';
+}
+
+// Whether a file name is an HTML page.
+export const isHtmlFileName = (name: string): boolean => /\.html?$/i.test(name);
+
 export function parseDownloadMode(raw: unknown): 'grouped' | 'alternate' {
   return raw === 'alternate' ? 'alternate' : 'grouped';
 }
