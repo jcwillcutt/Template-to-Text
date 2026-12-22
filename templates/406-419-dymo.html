@@ -40,8 +40,9 @@
   // Code 39: each character is 9 elements (bar, space, bar, ...), w = wide, n = narrow; characters are separated by a
   // narrow space and wrapped in the * start/stop character. The barcode is as wide as its box allows, so a long serial
   // gets thinner bars and a short one wider bars, instead of a fixed DYMO size that can come out too small. Every bar is a
-  // whole number of printer dots (DOT_DPI), so all narrow bars print exactly alike and every wide bar is exactly WIDE
-  // times as wide: stretched to a fractional width, the bars would print at uneven widths.
+  // whole number of dots -- printer dots (DOT_DPI) when printing, screen pixels on screen -- so all narrow bars come out
+  // exactly alike and every wide bar exactly WIDE times as wide. Stretched to a fractional width, the bars would come out
+  // at several uneven widths (which makes Code 39 look like Code 128). The barcode is redrawn for printing and back.
   var P = {
     '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn','6':'nnwwwnnnn',
     '7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn','A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw',
@@ -52,6 +53,9 @@
     '%':'nnnwnwnwn','*':'nwnnwnwnn'
   };
   var WIDE = 3, QUIET = 10, DOT_DPI = 300;
+  // Dots per inch of what is being drawn on: the printer while printing, otherwise the screen's real pixels.
+  var printing = false;
+  function dotsPerInch() { return printing ? DOT_DPI : 96 * (window.devicePixelRatio || 1); }
   function drawCode39(el) {
     var text = (el.getAttribute('data-code') || '').replace(/\s+/g, ' ').trim().toUpperCase().replace(/[^0-9A-Z\-. $\/+%]/g, '');
     if (!text) { el.innerHTML = ''; return; }
@@ -68,8 +72,9 @@
     x += QUIET;
     // The widest whole number of printer dots per narrow bar that still fits the box (at least 1).
     var boxInches = el.clientWidth / 96;
-    var dots = Math.max(1, Math.floor((boxInches * DOT_DPI) / x));
-    var widthInches = (x * dots) / DOT_DPI;
+    var dpi = dotsPerInch();
+    var dots = Math.max(1, Math.floor((boxInches * dpi) / x));
+    var widthInches = (x * dots) / dpi;
     el.innerHTML = '<svg viewBox="0 0 ' + x + ' 1" preserveAspectRatio="none" shape-rendering="crispEdges" style="width:' +
       widthInches + 'in">' + rects + '</svg>' + '<div class="hr">' + text + '</div>';
   }
@@ -81,8 +86,18 @@
       el.style.fontSize = size + 'px';
     }
   }
-  var codes = document.querySelectorAll('.c39');
-  for (var i = 0; i < codes.length; i++) drawCode39(codes[i]);
+  function drawAll() {
+    var codes = document.querySelectorAll('.c39');
+    for (var i = 0; i < codes.length; i++) drawCode39(codes[i]);
+  }
+  drawAll();
+  window.addEventListener('beforeprint', function () { printing = true; drawAll(); });
+  window.addEventListener('afterprint', function () { printing = false; drawAll(); });
+  if (window.matchMedia) {
+    var mq = window.matchMedia('print');
+    var onChange = function (e) { printing = e.matches; drawAll(); };
+    if (mq.addEventListener) mq.addEventListener('change', onChange); else if (mq.addListener) mq.addListener(onChange);
+  }
   var fits = document.querySelectorAll('.fit');
   for (var j = 0; j < fits.length; j++) fit(fits[j]);
 })();

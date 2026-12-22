@@ -59,7 +59,8 @@ describe('DYMO HTML label templates', () => {
   it('the Code 39 barcode is as wide as its box allows, in whole printer dots per bar (no fixed DYMO size)', () => {
     const html = out('419-dymo.html');
     expect(html).toContain('var WIDE = 3, QUIET = 10, DOT_DPI = 300;');
-    expect(html).toContain('var dots = Math.max(1, Math.floor((boxInches * DOT_DPI) / x));');
+    expect(html).toContain('var dots = Math.max(1, Math.floor((boxInches * dpi) / x));');
+    expect(html).toContain("window.addEventListener('beforeprint'");
     expect(html).toContain("'*':'nwnnwnwnn'");
     expect(html).toContain('.qr img, .image img { display: block; width: 100%; height: 100%; object-fit: contain; }');
   });
