@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>406 DYMO labels</title>
+<style>
+  @page l406 { size: 3.96875in 2.125in; margin: 0; }
+  .l406 { page: l406; width: calc(5715in / 1440); height: calc(3060in / 1440); }
+  @page { margin: 0; }
+  html, body { margin: 0; padding: 0; background: #fff; }
+  body { font-family: Helvetica, Arial, sans-serif; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .label { position: relative; overflow: hidden; box-sizing: border-box; background: #fff; }
+  .label + .label { break-before: page; page-break-before: always; }
+  .obj { position: absolute; box-sizing: border-box; overflow: hidden; }
+  .text { display: flex; align-items: center; white-space: pre-line; line-height: 1.15; }
+  .t406 { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 13pt; justify-content: flex-start; text-align: left; }
+  .t419 { font-size: 14pt; align-items: flex-start; justify-content: center; text-align: center; }
+  .price { display: flex; align-items: center; justify-content: center; font-size: 14pt; white-space: nowrap; }
+  .qr img, .image img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .qr img { image-rendering: pixelated; }
+  .rect { border: calc(20in / 1440) solid #000; }
+  .c39 { display: flex; flex-direction: column; }
+  .c39 svg { flex: 1 1 auto; width: 100%; min-height: 0; display: block; }
+  .c39 .hr { font-size: 10pt; line-height: 1.1; text-align: center; white-space: nowrap; }
+  .print-bar { display: none; }
+  @media screen {
+    body { background: #e5e5e5; padding: 12px; }
+    .label { margin: 0 auto 12px; border-radius: calc(270in / 1440); box-shadow: 0 0 0 1px #999; }
+    .print-bar { display: block; text-align: center; margin-bottom: 12px; font: 14px Helvetica, Arial, sans-serif; }
+  }
+</style>
+</head>
+<body>
+<div class="print-bar"><button onclick="window.print()">Print</button> Print at 100% scale with margins set to None, on the DYMO printer's matching label size.</div>
+{{ #selection.foreach product, i=0 }}{{ #variants.foreach v, l=0 }}<div class="label l406"><div class="obj text t406" style="left:calc(307.1997in / 1440);top:calc(353.182in / 1440);width:calc(3836.222in / 1440);height:calc(1759.615in / 1440)">{{ #case=html }}{{ #wrap=27, min_wraps=3, max_wraps=4, delineator={{ /return }} }}{{ #replace=Stratocaster, replacement=Strat }}{{ #replace=Telecaster, replacement=Tele }}{{ product.title }}{{/replace}}{{/replace}}{{/wrap}}{{/case}}</div><div class="obj qr" style="left:calc(4223.493in / 1440);top:calc(312.819in / 1440);width:calc(1354.913in / 1440);height:calc(1142.59in / 1440)"><img src="https://api.qrserver.com/v1/create-qr-code/?size=400x400&amp;margin=0&amp;ecc=M&amp;data={{ #case=url }}https://{{ $global:domain }}s.com/products/{{ product.handle }}{{/case}}" alt=""></div><div class="obj c39" style="left:calc(196.7999in / 1440);top:calc(2343.92in / 1440);width:calc(5323.2in / 1440);height:calc(600in / 1440)" data-code="{{ #case=html }}{{ $global:serial }}{{/case}}"></div><div class="obj rect" style="left:calc(4482.684in / 1440);top:calc(1518.15in / 1440);width:calc(882.9141in / 1440);height:calc(499.8288in / 1440)"></div></div>{{/variants.foreach}}{{/selection.foreach}}
+<script>
+(function () {
+  // Code 39: each character is 9 elements (bar, space, bar, ...), w = wide, n = narrow; characters are separated by a
+  // narrow space and wrapped in the * start/stop character. The barcode is drawn to fill its whole box, so a long
+  // serial gets thinner bars and a short one wider bars, instead of a fixed DYMO size that can come out too small.
+  var P = {
+    '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn','6':'nnwwwnnnn',
+    '7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn','A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw',
+    'E':'wnnnwwnnn','F':'nnwnwwnnn','G':'nnnnnwwnw','H':'wnnnnwwnn','I':'nnwnnwwnn','J':'nnnnwwwnn','K':'wnnnnnnww',
+    'L':'nnwnnnnww','M':'wnwnnnnwn','N':'nnnnwnnww','O':'wnnnwnnwn','P':'nnwnwnnwn','Q':'nnnnnnwww','R':'wnnnnnwwn',
+    'S':'nnwnnnwwn','T':'nnnnwnwwn','U':'wwnnnnnnw','V':'nwwnnnnnw','W':'wwwnnnnnn','X':'nwnnwnnnw','Y':'wwnnwnnnn',
+    'Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','$':'nwnwnwnnn','/':'nwnwnnnwn','+':'nwnnnwnwn',
+    '%':'nnnwnwnwn','*':'nwnnwnwnn'
+  };
+  var WIDE = 3, QUIET = 10;
+  function drawCode39(el) {
+    var text = (el.getAttribute('data-code') || '').replace(/\s+/g, ' ').trim().toUpperCase().replace(/[^0-9A-Z\-. $\/+%]/g, '');
+    if (!text) { el.innerHTML = ''; return; }
+    var chars = ('*' + text + '*').split(''), x = QUIET, rects = '';
+    for (var c = 0; c < chars.length; c++) {
+      var p = P[chars[c]];
+      for (var k = 0; k < 9; k++) {
+        var w = p.charAt(k) === 'w' ? WIDE : 1;
+        if (k % 2 === 0) rects += '<rect x="' + x + '" y="0" width="' + w + '" height="1"/>';
+        x += w;
+      }
+      if (c < chars.length - 1) x += 1;
+    }
+    x += QUIET;
+    el.innerHTML = '<svg viewBox="0 0 ' + x + ' 1" preserveAspectRatio="none" shape-rendering="crispEdges">' + rects + '</svg>' +
+      '<div class="hr">' + text + '</div>';
+  }
+  // DYMO "shrink to fit" text: make the font smaller until the text fits its box.
+  function fit(el) {
+    var size = parseFloat(window.getComputedStyle(el).fontSize);
+    while ((el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) && size > 6) {
+      size -= 0.5;
+      el.style.fontSize = size + 'px';
+    }
+  }
+  var codes = document.querySelectorAll('.c39');
+  for (var i = 0; i < codes.length; i++) drawCode39(codes[i]);
+  var fits = document.querySelectorAll('.fit');
+  for (var j = 0; j < fits.length; j++) fit(fits[j]);
+})();
+</script>
+</body>
+</html>

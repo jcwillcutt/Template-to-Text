@@ -331,7 +331,7 @@ export function makeMainView(s: AppState, shared: SharedViews) {
             </s-box>
           ) : (
             // Each row's clickDelegate is the clickable holding its name, so a click ANYWHERE on the row selects
-            // the template (and two quick clicks open it); the table supplies the hover highlight. Pinned
+            // the template; the table supplies the hover highlight. Pinned
             // templates are listed first and keep the blue actions button.
             <s-table key={templateTable.signature}>
               <s-table-header-row>

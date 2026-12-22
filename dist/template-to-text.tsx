@@ -5090,7 +5090,6 @@ function useAppState() {
   const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
   const [reorderMode, setReorderMode] = useState<boolean>(false);
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
-  const templateWasSelectedRef = useRef<boolean>(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinningId, setPinningId] = useState<string | null>(null);
@@ -5952,18 +5951,7 @@ function useAppState() {
     const before = lastTemplateClickRef.current;
     const click = registerClick(before, tpl.id, Date.now());
     lastTemplateClickRef.current = click.next;
-    if (click.isDouble) {
-      const wasSelected = templateWasSelectedRef.current;
-      setSelectedTemplateIds((prev: string[]) => {
-        const has = prev.includes(tpl.id);
-        if (has === wasSelected) return prev;
-        return wasSelected ? [...prev, tpl.id] : prev.filter((id: string) => id !== tpl.id);
-      });
-      openEditTemplate(tpl);
-      return;
-    }
-    if (before !== null && click.next === before) return;
-    templateWasSelectedRef.current = selectedTemplateIds.includes(tpl.id);
+    if (!click.isDouble && before !== null && click.next === before) return;
     setSelectedTemplateIds((prev: string[]) =>
       prev.includes(tpl.id) ? prev.filter((id: string) => id !== tpl.id) : [...prev, tpl.id],
     );
@@ -7203,7 +7191,7 @@ function useAppState() {
     folderNameDraft, setFolderNameDraft, movingTemplateId, setMovingTemplateId, pendingDeleteFolderId,
     setPendingDeleteFolderId, folderError, setFolderError, selectedTemplateIds, setSelectedTemplateIds,
     downloadMode, setDownloadMode, singleFileAsZip, setSingleFileAsZip, reorderMode, setReorderMode,
-    lastTemplateClickRef, templateWasSelectedRef, pendingDeleteId, setPendingDeleteId, pinError, setPinError,
+    lastTemplateClickRef, pendingDeleteId, setPendingDeleteId, pinError, setPinError,
     pinningId, setPinningId, deleteError, setDeleteError, deleting, setDeleting, editingTemplate,
     setEditingTemplate, editorTitle, setEditorTitle, editorBody, setEditorBody, editorExtension,
     setEditorExtension, editorFileBreak, setEditorFileBreak, editorMergeCondition, setEditorMergeCondition,

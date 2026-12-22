@@ -94,16 +94,12 @@ describe('template list', () => {
     expect(list).toContain('<s-clickable id={selectId} onClick={() => handleTemplateRowClick(tpl)}>');
     expect(list).toContain('rowDomId(`template-select-${scope}`, tpl.id)');
   });
-  it('a click selects and a double click opens the editor, via a ref-tracked click record', () => {
+  it('every click toggles the template; double clicking no longer opens the editor', () => {
     const handler = between('const handleTemplateRowClick', 'const openEditTemplate');
     expect(handler).toContain('registerClick(before, tpl.id, Date.now())');
-    expect(handler).toContain('openEditTemplate(tpl)');
-  });
-  it('a click toggles the template in a multi-selection; a double click undoes that toggle before opening the editor', () => {
-    const handler = between('const handleTemplateRowClick', 'const openEditTemplate');
+    expect(handler).not.toContain('openEditTemplate(tpl)');
     expect(handler).toContain('prev.includes(tpl.id) ? prev.filter((id: string) => id !== tpl.id) : [...prev, tpl.id]');
-    expect(handler).toContain('templateWasSelectedRef.current');
-    expect(handler).toContain('if (before !== null && click.next === before) return;');
+    expect(handler).toContain('if (!click.isDouble && before !== null && click.next === before) return;');
   });
   it('the actions button and menu live in their own cell (secondary actions)', () => {
     expect(list).toContain('commandFor={menuId}');

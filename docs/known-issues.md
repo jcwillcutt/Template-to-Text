@@ -200,6 +200,12 @@ Metaobjects always require a **definition** (a schema), so a metaobject can't be
   global contained a stray `}}`); the global and template editors warn about unbalanced braces. New functions `{{ #case=... }}` and `{{ #strip=... }}`
   (syntax guide section 9). Also fixed: the template Body field's `labelAccessibilityVisibility` attribute had been corrupted in the modular
   copy, which made its label visible.
+* **DYMO HTML labels:** `templates/406-dymo.html`, `419-dymo.html` and `406-419-dymo.html` (File break: Selection, extension html)
+  reproduce `406-DYMO.label` / `419-DYMO.label` as printable pages, one label per selected variant, each object placed at the
+  DYMO file's twip coordinates. The Code 39 barcode is drawn in the page (inline script) to fill its box; the QR code comes
+  from api.qrserver.com (needs internet when printing) and fills its box; the image global is embedded as a PNG data URL.
+  406 is 3.97 x 2.125 in (30323), 419 is 3.97 x 2.31 in (30256, its own size); the combined file gives each label its own
+  page size (CSS named pages). Double clicking a template no longer opens the editor.
 * **In-stock variant picks:** ticking a product (by hand, Select all shown or Select all in stock) ticks only its in-stock variants
   (more than 0 on hand, or inventory not tracked -- `inventoryItem.tracked` is now loaded); a product with none in stock is ticked
   with no variants. Any variant may be unticked; a product with no ticked variant stays ticked but is left out of downloads and the

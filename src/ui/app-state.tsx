@@ -201,9 +201,8 @@ export function useAppState() {
   const [downloadMode, setDownloadMode] = useState<MultiDownloadMode>('grouped');
   const [singleFileAsZip, setSingleFileAsZip] = useState<boolean>(true);
   const [reorderMode, setReorderMode] = useState<boolean>(false);
-  // The last template click (double-click detection).
+  // The last template click (to ignore the same physical click delivered twice).
   const lastTemplateClickRef = useRef<ClickRecord | null>(null);
-  const templateWasSelectedRef = useRef<boolean>(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinningId, setPinningId] = useState<string | null>(null);
@@ -1326,26 +1325,15 @@ export function useAppState() {
   // A DOM-safe id for a row's delegate element (gids contain `:` and `/`).
   const rowDomId = (prefix: string, id: string): string => `${prefix}-${id.replace(/[^A-Za-z0-9]+/g, '-')}`;
 
-  // Called when a template row is clicked (the row's clickDelegate is the clickable holding its name): one click
-  // selects it, two quick clicks on the same row open it in the editor.
+  // Called when a template row is clicked (the row's clickDelegate is the clickable holding its name): each click
+  // ticks or unticks it.
   const handleTemplateRowClick = (tpl: TemplateData): void => {
+    // Every click toggles the template (double clicking no longer opens the editor; use the ⋯ menu's Edit template).
+    // Only the same physical click delivered twice is ignored.
     const before = lastTemplateClickRef.current;
     const click = registerClick(before, tpl.id, Date.now());
     lastTemplateClickRef.current = click.next;
-    if (click.isDouble) {
-      // The first click of the pair already toggled this template; put it back before opening the editor.
-      const wasSelected = templateWasSelectedRef.current;
-      setSelectedTemplateIds((prev: string[]) => {
-        const has = prev.includes(tpl.id);
-        if (has === wasSelected) return prev;
-        return wasSelected ? [...prev, tpl.id] : prev.filter((id: string) => id !== tpl.id);
-      });
-      openEditTemplate(tpl);
-      return;
-    }
-    // The same physical click delivered twice must not toggle twice.
-    if (before !== null && click.next === before) return;
-    templateWasSelectedRef.current = selectedTemplateIds.includes(tpl.id);
+    if (!click.isDouble && before !== null && click.next === before) return;
     setSelectedTemplateIds((prev: string[]) =>
       prev.includes(tpl.id) ? prev.filter((id: string) => id !== tpl.id) : [...prev, tpl.id],
     );
@@ -2920,7 +2908,7 @@ export function useAppState() {
     folderNameDraft, setFolderNameDraft, movingTemplateId, setMovingTemplateId, pendingDeleteFolderId,
     setPendingDeleteFolderId, folderError, setFolderError, selectedTemplateIds, setSelectedTemplateIds,
     downloadMode, setDownloadMode, singleFileAsZip, setSingleFileAsZip, reorderMode, setReorderMode,
-    lastTemplateClickRef, templateWasSelectedRef, pendingDeleteId, setPendingDeleteId, pinError, setPinError,
+    lastTemplateClickRef, pendingDeleteId, setPendingDeleteId, pinError, setPinError,
     pinningId, setPinningId, deleteError, setDeleteError, deleting, setDeleting, editingTemplate,
     setEditingTemplate, editorTitle, setEditorTitle, editorBody, setEditorBody, editorExtension,
     setEditorExtension, editorFileBreak, setEditorFileBreak, editorMergeCondition, setEditorMergeCondition,
